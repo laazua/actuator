@@ -7,7 +7,7 @@
 | ID | 类型 | 描述 | 状态 | 负责人/阶段 | 验收标准 | 提交 | 备注 |
 |----|------|------|------|-------------|----------|------|------|
 | H-001 | harness | 建立 harness 骨架：AGENTS.md、docs/harness、registry、角色定义、工作流 | done | Evaluator通过 | 满足 actuator-init.md 全部 harness 要求；结构清晰可执行；Evaluator>=9/10 | 见git log | init 创建；Evaluator 9/10 通过，无阻塞项 |
-| F-001 | feature | 项目构建系统与基础骨架（CMake、目录、编译选项、target产物） | todo | Planner | 可编译空服务骨架；产物在 target/；基础本地构建/测试命令明确 | - | |
+| F-001 | feature | 项目构建系统与基础骨架（CMake、目录、编译选项、target产物） | done | Evaluator通过 | CMake可配置构建C++17/20空服务骨架；`cmake -S . -B target/build`+`cmake --build target/build`成功；产物(bin/lib/test)统一在target/下；src/ tests/目录结构就位；基础编译告警/优化选项启用；CTest/测试命令明确且可运行（至少空烟雾测试）；README或文档记录构建测试命令 | 见git log | 设计9.5/10通过；代码验收9.5/10通过；ctest 1/1 passed |
 | F-002 | feature | TCP 服务监听与连接管理（Linux） | todo | Planner | 可启动监听、接受连接、优雅关闭；资源占用可控；关键动作有日志 | - | |
 | F-003 | feature | 长度前缀协议编解码（定长头+正文，长度上限） | todo | Planner | 正确处理粘包/半包；超限拒绝；长度上限可配置/有默认；单元测试覆盖边界；异常有日志 | - | |
 | F-004 | feature | JSON 命令协议定义与解析（请求/响应/错误码） | todo | Planner | 结构良好高效；版本/类型可扩展；非法输入安全拒绝；解析错误有日志 | - | |
