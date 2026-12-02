@@ -1,5 +1,14 @@
+add_library(actuator_net
+  net/connection.cpp
+  net/tcp_server.cpp
+)
+
+target_include_directories(actuator_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_net PUBLIC cxx_std_20)
+
 add_executable(actuator
   main.cpp
 )
 
+target_link_libraries(actuator PRIVATE actuator_net)
 target_include_directories(actuator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

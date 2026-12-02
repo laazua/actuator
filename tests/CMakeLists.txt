@@ -1,9 +1,53 @@
+find_package(Threads REQUIRED)
+
 add_executable(smoke_test
   unit/smoke_test.cpp
 )
-
 set_target_properties(smoke_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
-
 add_test(NAME smoke_test COMMAND smoke_test)
+
+add_executable(unique_fd_test
+  unit/unique_fd_test.cpp
+)
+target_link_libraries(unique_fd_test PRIVATE actuator_net)
+set_target_properties(unique_fd_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME unique_fd_test COMMAND unique_fd_test)
+
+add_executable(tcp_server_config_test
+  unit/tcp_server_config_test.cpp
+)
+target_link_libraries(tcp_server_config_test PRIVATE actuator_net)
+set_target_properties(tcp_server_config_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_server_config_test COMMAND tcp_server_config_test)
+
+add_executable(connection_send_buffer_test
+  unit/connection_send_buffer_test.cpp
+)
+target_link_libraries(connection_send_buffer_test PRIVATE actuator_net Threads::Threads)
+set_target_properties(connection_send_buffer_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME connection_send_buffer_test COMMAND connection_send_buffer_test)
+
+add_executable(tcp_server_integration_test
+  integration/tcp_server_test.cpp
+)
+target_link_libraries(tcp_server_integration_test PRIVATE actuator_net Threads::Threads)
+set_target_properties(tcp_server_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_server_integration_test COMMAND tcp_server_integration_test)
+
+add_executable(regression_smoke_test
+  regression/regression_smoke_test.cpp
+)
+set_target_properties(regression_smoke_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME regression_smoke_test COMMAND regression_smoke_test)

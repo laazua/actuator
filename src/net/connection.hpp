@@ -1,0 +1,73 @@
+#pragma once
+
+#include "net/endpoint.hpp"
+#include "net/status.hpp"
+#include "net/unique_fd.hpp"
+
+#include <any>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace actuator::net {
+
+class TcpServer;
+
+class Connection {
+public:
+    using Id = uint64_t;
+
+    Connection(Id id, UniqueFd fd, PeerEndpoint peer, size_t read_buffer_size, size_t max_write_queue_bytes,
+               TcpServer& server);
+
+    Connection(const Connection&) = delete;
+    Connection& operator=(const Connection&) = delete;
+    Connection(Connection&&) = delete;
+    Connection& operator=(Connection&&) = delete;
+
+    [[nodiscard]] Id id() const noexcept;
+    [[nodiscard]] int fd() const noexcept;
+    [[nodiscard]] const PeerEndpoint& peer() const noexcept;
+    [[nodiscard]] bool closed() const noexcept;
+
+    [[nodiscard]] Status send(std::span<const std::byte> data);
+    [[nodiscard]] Status send(std::string_view data);
+
+    void close();
+    [[nodiscard]] std::any& context() noexcept;
+    [[nodiscard]] const std::any& context() const noexcept;
+
+private:
+    friend class TcpServer;
+
+    [[nodiscard]] bool closing() const noexcept;
+    void mark_closing(std::string_view reason);
+    [[nodiscard]] const std::string& close_reason() const noexcept;
+    [[nodiscard]] bool has_pending_write() const noexcept;
+    [[nodiscard]] size_t queued_bytes() const noexcept;
+    [[nodiscard]] std::span<std::byte> read_buffer() noexcept;
+
+    // Internal write queue operations used by TcpServer flush.
+    [[nodiscard]] std::span<const std::byte> pending_write_chunk() const noexcept;
+    void advance_write_queue(size_t n);
+    void clear_write_queue();
+
+    Id id_ = 0;
+    UniqueFd fd_;
+    PeerEndpoint peer_;
+    TcpServer* server_ = nullptr;
+    std::any context_;
+
+    std::vector<std::byte> read_buffer_;
+    std::vector<std::byte> write_queue_;
+    size_t write_offset_ = 0;
+    size_t max_write_queue_bytes_ = 0;
+
+    bool closing_ = false;
+    bool close_notified_ = false;
+    std::string close_reason_;
+};
+
+}  // namespace actuator::net
