@@ -211,6 +211,15 @@ target_link_libraries(tcp_audit_log_integration_test PRIVATE
 set_target_properties(tcp_audit_log_integration_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
 add_test(NAME tcp_audit_log_integration_test COMMAND tcp_audit_log_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
+add_executable(connection_handler_unit_test
+  unit/connection_handler_test.cpp
+)
+target_link_libraries(connection_handler_unit_test PRIVATE actuator_dispatch Threads::Threads)
+set_target_properties(connection_handler_unit_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME connection_handler_unit_test COMMAND connection_handler_unit_test)
+
 # F-010: regression suite labels (all existing + core e2e)
 set_tests_properties(
   smoke_test
@@ -238,6 +247,7 @@ set_tests_properties(
   protocol_audit_log_test
   log_redaction_test
   tcp_audit_log_integration_test
+  connection_handler_unit_test
   PROPERTIES LABELS "regression"
 )
 
@@ -268,6 +278,7 @@ add_custom_target(regression
     protocol_audit_log_test
     log_redaction_test
     tcp_audit_log_integration_test
+    connection_handler_unit_test
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/../regression
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L regression --output-on-failure --output-log ${CMAKE_BINARY_DIR}/../regression/ctest-regression.log
   USES_TERMINAL

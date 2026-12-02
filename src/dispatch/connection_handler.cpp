@@ -16,18 +16,45 @@ using Json = nlohmann::json;
 
 }  // namespace
 
-ConnectionHandler::ConnectionHandler(ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps)
-    : cfg_(std::move(cfg)), deps_(std::move(deps)) {
-    auto auth = actuator::auth::Authenticator::Create(
-        actuator::auth::AuthConfig{cfg_.auth_user, cfg_.auth_credential, cfg_.max_username_bytes,
-                                   cfg_.max_credential_bytes});
-    if (!auth.ok()) {
-        return;
+std::optional<ConnectionHandler> ConnectionHandler::Create(
+    ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps, CreateError* out_error) {
+    try {
+        auto auth = actuator::auth::Authenticator::Create(
+            actuator::auth::AuthConfig{cfg.auth_user, cfg.auth_credential, cfg.max_username_bytes,
+                                       cfg.max_credential_bytes});
+        if (!auth.ok()) {
+            if (out_error != nullptr) {
+                out_error->field = auth.error.field;
+                out_error->message = auth.error.message;
+            }
+            if (cfg.logger != nullptr) {
+                cfg.logger->log(actuator::log::LogLevel::Warn,
+                                "event=connection_handler_create result=fail code=INVALID_AUTH_CONFIG field=" +
+                                    auth.error.field);
+            }
+            return std::nullopt;
+        }
+        auto gate = std::make_shared<actuator::auth::AuthGate>(std::move(*auth.value), cfg.logger);
+        return ConnectionHandler(std::move(cfg), std::move(deps), std::move(gate));
+    } catch (...) {
+        if (out_error != nullptr) {
+            out_error->field = "config";
+            out_error->message = "invalid auth config";
+        }
+        if (cfg.logger != nullptr) {
+            cfg.logger->log(actuator::log::LogLevel::Warn,
+                            "event=connection_handler_create result=fail code=INVALID_AUTH_CONFIG field=config");
+        }
+        return std::nullopt;
     }
-    gate_ = std::make_shared<actuator::auth::AuthGate>(std::move(*auth.value), cfg_.logger);
 }
 
+ConnectionHandler::ConnectionHandler(ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps,
+                                     std::shared_ptr<actuator::auth::AuthGate> gate)
+    : cfg_(std::move(cfg)), deps_(std::move(deps)), gate_(std::move(gate)) {}
+
 actuator::net::Callbacks ConnectionHandler::MakeCallbacks() {
+    assert(gate_ != nullptr && "ConnectionHandler::MakeCallbacks called on invalid/moved-from handler");
     actuator::net::Callbacks cbs;
     auto gate = gate_;
     auto deps = deps_;

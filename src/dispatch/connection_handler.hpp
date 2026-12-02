@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace actuator::dispatch {
@@ -29,11 +30,22 @@ struct ConnectionHandlerDeps {
 
 class ConnectionHandler {
 public:
-    ConnectionHandler(ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps);
+    struct CreateError {
+        std::string field;    // non-sensitive
+        std::string message;  // non-sensitive, no credential values
+    };
 
+    [[nodiscard]] static std::optional<ConnectionHandler> Create(
+        ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps,
+        CreateError* out_error = nullptr);
+
+    // Requires a valid (non-moved-from) handler; Create() guarantees gate_ is non-null.
     [[nodiscard]] actuator::net::Callbacks MakeCallbacks();
 
 private:
+    ConnectionHandler(ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps,
+                      std::shared_ptr<actuator::auth::AuthGate> gate);
+
     ConnectionHandlerConfig cfg_;
     std::shared_ptr<ConnectionHandlerDeps> deps_;
     std::shared_ptr<actuator::auth::AuthGate> gate_;

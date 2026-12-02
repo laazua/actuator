@@ -209,9 +209,10 @@ void test_full_audit_path() {
     hcfg.auth_user = "admin";
     hcfg.auth_credential = "SECRET_CRED";
     hcfg.logger = capture.get();
-    actuator::dispatch::ConnectionHandler handler(hcfg, deps);
+    auto handler = actuator::dispatch::ConnectionHandler::Create(hcfg, deps);
+    assert(handler.has_value());
 
-    actuator::net::TcpServer real_server(cfg, handler.MakeCallbacks());
+    actuator::net::TcpServer real_server(cfg, handler->MakeCallbacks());
 
     actuator::command::CommandExecutor exec(actuator::command::CommandExecConfig{}, capture.get());
     actuator::protocol::ProtocolCodec shared_codec;

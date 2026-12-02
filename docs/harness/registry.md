@@ -22,7 +22,7 @@
 
 | ID | 关联 | 描述 | 状态 | 负责人/阶段 | 提交 | 备注 |
 |----|------|------|------|-------------|------|------|
-| B-001 | F-005 | `ConnectionHandler` 在 `Authenticator::Create` 失败时静默留下空 `gate_`，`on_data` 可能空指针解引用 | todo | Planner->Generator |  | 代码观察：`src/dispatch/connection_handler.cpp:24-28` 失败直接 return，`MakeCallbacks` 仍捕获并在 `gate->Process` 使用空指针。需 fail-fast/可检测错误+单测/集成回归。 |
+| B-001 | F-005 | `ConnectionHandler` 在 `Authenticator::Create` 失败时静默留下空 `gate_`，`on_data` 可能空指针解引用 | done | Evaluator通过 | 见git log | 设计9.5/10通过；代码验收9.6/10通过；Create工厂fail-fast+脱敏；ctest 26/26 passed |
 | O-001 | F-001,F-002,F-004,F-005,F-006,F-007,F-009 | 最小可运行服务引导：`main` 组装 TcpServer+dispatch+auth/command/upload 配置，支持信号优雅关闭 | todo | Planner->Generator |  | 现状 `src/main.cpp` 为占位骨架；项目目标要求 Linux TCP 服务可运行。范围控制为最小CLI/配置+优雅退出，不做守护化/热重载/完整配置中心。 |
 | O-002 | F-007 | 启动时清理 upload_root 下陈旧 `.actupload_*.tmp` 临时文件 | todo | Planner->Generator |  | F-007 §12 已记录“启动清理陈旧 tmp 非本期必须”；实现需限定 upload_root 同目录命名模式、best-effort、不中断启动，补单测。 |
 | O-003 | F-005 | 认证失败连接级限流/失败计数，缓解暴力猜测 | todo | Planner->Generator |  | F-005 §10 风险“无 TLS/暴力猜测”已记录；范围控制为连接级计数+阈值关闭/拒绝+日志，不做账户锁定/分布式限流。 |

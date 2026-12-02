@@ -20,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -166,7 +167,7 @@ struct TestServer {
     std::unique_ptr<actuator::command::CommandDispatcher> cmd_disp;
     std::unique_ptr<actuator::upload::UploadDispatcher> up_disp;
     std::shared_ptr<actuator::dispatch::ConnectionHandlerDeps> deps;
-    std::unique_ptr<actuator::dispatch::ConnectionHandler> handler;
+    std::optional<actuator::dispatch::ConnectionHandler> handler;
     std::unique_ptr<actuator::net::TcpServer> server;
     std::atomic<bool> running{false};
     std::thread th;
@@ -191,7 +192,8 @@ struct TestServer {
         actuator::dispatch::ConnectionHandlerConfig hcfg;
         hcfg.auth_user = "admin";
         hcfg.auth_credential = "s3cret";
-        handler = std::make_unique<actuator::dispatch::ConnectionHandler>(hcfg, deps);
+        handler = actuator::dispatch::ConnectionHandler::Create(hcfg, deps);
+        assert(handler.has_value());
 
         server = std::make_unique<actuator::net::TcpServer>(cfg, handler->MakeCallbacks());
 
