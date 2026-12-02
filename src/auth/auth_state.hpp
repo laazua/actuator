@@ -4,6 +4,10 @@
 
 #include <memory>
 
+namespace actuator::upload {
+struct ConnectionUploadState;
+}
+
 namespace actuator::auth {
 
 struct ConnectionAuthState {
@@ -13,6 +17,7 @@ struct ConnectionAuthState {
 struct ConnectionProtocolState {
     std::shared_ptr<protocol::FrameDecoder> decoder;
     ConnectionAuthState auth;
+    std::shared_ptr<actuator::upload::ConnectionUploadState> uploads;
 };
 
 }  // namespace actuator::auth

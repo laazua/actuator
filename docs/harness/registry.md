@@ -13,7 +13,7 @@
 | F-004 | feature | JSON 命令协议定义与解析（请求/响应/错误码） | done | Evaluator通过 | 定义请求/响应/错误 JSON envelope（含版本、请求ID、类型、payload、状态/错误码/消息字段），结构紧凑可扩展；F-003完整body输入后完成解析/字段校验/响应序列化，不实现F-005认证校验、F-006命令执行、F-007上传业务（仅协议字段/类型占位）；非法JSON、缺字段、类型错误、未知版本/类型、超大/畸形输入安全拒绝并返回明确错误码；错误码枚举稳定可映射；解析/校验失败有日志点（不记录敏感payload）；低分配高性能；单元测试覆盖合法请求、响应、错误码、非法输入、边界；集成测试验证经F-003 FrameDecoder解出body后F-004处理闭环；回归`ctest`全通过；产物在target/ | 见git log | 设计9.4/10通过；代码验收9.6/10通过；ctest 10/10 passed |
 | F-005 | feature | 安全认证机制（客户端交互鉴权） | done | Evaluator通过 | 未认证请求拒绝；凭据不明文泄露；认证流程可测试；与F-004 auth占位衔接；连接断开清理重认证；关键日志点不含敏感信息；单元/集成/回归通过 | 见git log | 设计9.3/10通过；代码验收9.6/10通过；ctest 12/12 passed |
 | F-006 | feature | Linux 命令执行能力 | done | Evaluator通过 | 执行指定命令并返回结果；超时/错误处理；权限/输入安全限制；执行动作有日志且幂等策略明确；无shell注入；输出有界；不阻塞poll线程 | 见git log | 设计9.2/10通过；代码验收9.4/10通过(修复3阻塞项后复审)；ctest 16/16 passed |
-| F-007 | feature | 文件上传到指定路径 | todo | Planner | 流式/分块安全写入；路径校验防穿越；幂等策略明确；上传动作有审计日志 | - | |
+| F-007 | feature | 文件上传到指定路径 | done | Evaluator通过 | 已认证链路上支持file.upload分块上传；upload_root边界校验防穿越/symlink逃逸；分块有界原子提交；同upload_id+同offset+同data幂等，冲突CONFLICT；committed LRU有界；B6 post-false/shutdown收敛；审计日志元数据不含内容/base64/凭据；单元/集成/回归通过 | 见git log | 设计9.4/10通过；代码验收9.4/10通过(修复2阻塞项后复审)；ctest 19/19 passed |
 | F-008 | feature | 幂等与安全控制（动作去重/状态校验/权限边界） | todo | Planner | 重复请求不产生副作用或返回一致结果；危险操作受控；决策有日志 | - | |
 | F-009 | feature | 日志系统（所有动作可审计） | todo | Planner | 覆盖连接、认证、命令、上传、错误；含时间/请求ID/动作/结果/错误；低开销 | - | |
 | F-010 | feature | 集成测试与回归测试套件 | todo | Planner | 覆盖核心协议、认证、命令、上传；回归可一键运行；产物在 target/ | - | |

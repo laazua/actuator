@@ -100,7 +100,7 @@ add_test(NAME auth_test COMMAND auth_test)
 add_executable(tcp_auth_integration_test
   integration/tcp_auth_integration_test.cpp
 )
-target_link_libraries(tcp_auth_integration_test PRIVATE actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+target_link_libraries(tcp_auth_integration_test PRIVATE actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
 set_target_properties(tcp_auth_integration_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
@@ -137,8 +137,36 @@ add_executable(tcp_command_integration_test
   integration/tcp_command_integration_test.cpp
 )
 target_link_libraries(tcp_command_integration_test PRIVATE
-  actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+  actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
 set_target_properties(tcp_command_integration_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
 add_test(NAME tcp_command_integration_test COMMAND tcp_command_integration_test)
+
+add_executable(upload_path_test
+  unit/upload_path_test.cpp
+)
+target_link_libraries(upload_path_test PRIVATE actuator_upload actuator_protocol)
+set_target_properties(upload_path_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME upload_path_test COMMAND upload_path_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_executable(upload_dispatcher_test
+  unit/upload_dispatcher_test.cpp
+)
+target_link_libraries(upload_dispatcher_test PRIVATE actuator_upload actuator_protocol actuator_net Threads::Threads)
+set_target_properties(upload_dispatcher_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME upload_dispatcher_test COMMAND upload_dispatcher_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_executable(tcp_upload_integration_test
+  integration/tcp_upload_integration_test.cpp
+)
+target_link_libraries(tcp_upload_integration_test PRIVATE
+  actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_upload_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_upload_integration_test COMMAND tcp_upload_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

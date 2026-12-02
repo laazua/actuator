@@ -319,6 +319,9 @@ bool TcpServer::post(std::function<void()> task) {
     }
     {
         std::lock_guard<std::mutex> lk(post_mu_);
+        if (fail_post_for_test_.load(std::memory_order_acquire)) {
+            return false;
+        }
         if (!accepting_posts_ || !running_ || stop_requested_.load(std::memory_order_acquire)) {
             return false;
         }
@@ -330,6 +333,10 @@ bool TcpServer::post(std::function<void()> task) {
     }
     wakeup();
     return true;
+}
+
+void TcpServer::set_fail_post_for_test(bool v) noexcept {
+    fail_post_for_test_.store(v, std::memory_order_release);
 }
 
 void TcpServer::drain_posted_tasks() noexcept {

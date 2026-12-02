@@ -6,6 +6,8 @@
 #include "net/tcp_server.hpp"
 #include "protocol/frame_codec.hpp"
 #include "protocol/protocol_codec.hpp"
+#include "upload/upload_dispatcher.hpp"
+#include "upload/upload_executor.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -18,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
@@ -178,7 +181,10 @@ void send_request_and_get_response(int fd, std::string_view req_json, DecodedRes
 struct DispatchContext {
     actuator::command::CommandExecutor* exec = nullptr;
     actuator::command::CommandDispatcher* disp = nullptr;
+    actuator::upload::UploadExecutor* upload_exec = nullptr;
+    actuator::upload::UploadDispatcher* upload_disp = nullptr;
     actuator::net::TcpServer* server = nullptr;
+    std::filesystem::path upload_root;
 };
 
 actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std::string& cred,
@@ -222,6 +228,18 @@ actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std:
                     } else {
                         resp = codec.make_ok(req.value->id, nlohmann::json::object());
                     }
+                } else if (req.value->type == "file.upload" && dctx && dctx->upload_disp != nullptr) {
+                    if (!state.uploads) {
+                        state.uploads = std::make_shared<actuator::upload::ConnectionUploadState>();
+                    }
+                    auto ur = dctx->upload_disp->Dispatch(*req.value, conn.id(), conn.fd(), state.uploads);
+                    if (ur.async_started) {
+                        send_resp = false;
+                    } else if (ur.has_immediate) {
+                        resp = std::move(ur.immediate_response);
+                    } else {
+                        resp = codec.make_ok(req.value->id, nlohmann::json::object());
+                    }
                 } else {
                     resp = codec.make_ok(req.value->id, nlohmann::json::object());
                 }
@@ -237,7 +255,16 @@ actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std:
             assert(sst.ok());
         }
     };
-    cbs.on_close = [](actuator::net::Connection& conn, std::string_view) { conn.context().reset(); };
+    cbs.on_close = [dctx](actuator::net::Connection& conn, std::string_view) {
+        try {
+            auto& state = *std::any_cast<std::shared_ptr<actuator::auth::ConnectionProtocolState>&>(conn.context());
+            if (dctx && dctx->upload_disp && state.uploads) {
+                dctx->upload_disp->AbortConnectionUploads(*state.uploads, conn.id());
+            }
+        } catch (...) {
+        }
+        conn.context().reset();
+    };
     return cbs;
 }
 

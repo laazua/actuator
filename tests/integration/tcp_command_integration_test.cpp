@@ -6,6 +6,8 @@
 #include "net/tcp_server.hpp"
 #include "protocol/frame_codec.hpp"
 #include "protocol/protocol_codec.hpp"
+#include "upload/upload_dispatcher.hpp"
+#include "upload/upload_executor.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -154,6 +156,8 @@ void run_server(actuator::net::TcpServer& server, std::atomic<bool>& running) {
 struct DispatchContext {
     actuator::command::CommandExecutor* exec = nullptr;
     actuator::command::CommandDispatcher* disp = nullptr;
+    actuator::upload::UploadExecutor* upload_exec = nullptr;
+    actuator::upload::UploadDispatcher* upload_disp = nullptr;
 };
 
 actuator::net::Callbacks make_callbacks(std::shared_ptr<DispatchContext> dctx) {
@@ -189,6 +193,12 @@ actuator::net::Callbacks make_callbacks(std::shared_ptr<DispatchContext> dctx) {
                     if (dr.async_started) send_resp = false;
                     else if (dr.has_immediate) resp = std::move(dr.immediate_response);
                     else resp = codec.make_ok(req.value->id, nlohmann::json::object());
+                } else if (req.value->type == "file.upload" && dctx && dctx->upload_disp) {
+                    if (!state.uploads) state.uploads = std::make_shared<actuator::upload::ConnectionUploadState>();
+                    auto ur = dctx->upload_disp->Dispatch(*req.value, conn.id(), conn.fd(), state.uploads);
+                    if (ur.async_started) send_resp = false;
+                    else if (ur.has_immediate) resp = std::move(ur.immediate_response);
+                    else resp = codec.make_ok(req.value->id, nlohmann::json::object());
                 } else {
                     resp = codec.make_ok(req.value->id, nlohmann::json::object());
                 }
@@ -202,7 +212,13 @@ actuator::net::Callbacks make_callbacks(std::shared_ptr<DispatchContext> dctx) {
             assert(sst.ok());
         }
     };
-    cbs.on_close = [](actuator::net::Connection& conn, std::string_view) { conn.context().reset(); };
+    cbs.on_close = [dctx](actuator::net::Connection& conn, std::string_view) {
+        try {
+            auto& state = *std::any_cast<std::shared_ptr<actuator::auth::ConnectionProtocolState>&>(conn.context());
+            if (dctx && dctx->upload_disp && state.uploads) dctx->upload_disp->AbortConnectionUploads(*state.uploads, conn.id());
+        } catch (...) {}
+        conn.context().reset();
+    };
     return cbs;
 }
 

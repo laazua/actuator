@@ -42,6 +42,9 @@ public:
     // Thread-safe: enqueue task for poll-thread execution. Returns false when not accepting posts.
     [[nodiscard]] bool post(std::function<void()> task);
 
+    // Test hook: force post() to return false. Not for production use.
+    void set_fail_post_for_test(bool v) noexcept;
+
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] uint16_t local_port() const noexcept;
     [[nodiscard]] size_t connection_count() const noexcept;
@@ -88,6 +91,7 @@ private:
     UniqueFd wakeup_fd_;
 
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> fail_post_for_test_{false};
     bool running_ = false;
     uint16_t local_port_ = 0;
     uint64_t next_conn_id_ = 1;
