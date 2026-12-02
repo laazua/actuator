@@ -9,7 +9,7 @@
 | H-001 | harness | 建立 harness 骨架：AGENTS.md、docs/harness、registry、角色定义、工作流 | done | Evaluator通过 | 满足 actuator-init.md 全部 harness 要求；结构清晰可执行；Evaluator>=9/10 | 见git log | init 创建；Evaluator 9/10 通过，无阻塞项 |
 | F-001 | feature | 项目构建系统与基础骨架（CMake、目录、编译选项、target产物） | done | Evaluator通过 | CMake可配置构建C++17/20空服务骨架；`cmake -S . -B target/build`+`cmake --build target/build`成功；产物(bin/lib/test)统一在target/下；src/ tests/目录结构就位；基础编译告警/优化选项启用；CTest/测试命令明确且可运行（至少空烟雾测试）；README或文档记录构建测试命令 | 见git log | 设计9.5/10通过；代码验收9.5/10通过；ctest 1/1 passed |
 | F-002 | feature | TCP 服务监听与连接管理（Linux） | done | Evaluator通过 | Linux下可创建监听socket、bind/listen/accept；支持配置监听地址/端口/backlog；接受连接并管理连接生命周期（建立、读写就绪、关闭、异常断开）；支持优雅关闭（停止accept、关闭已有连接、释放资源）；使用非阻塞I/O+epoll（或等价Linux机制）实现低资源高并发连接管理；关键动作有基础日志点（listen/accept/close/error/shutdown），日志接口预留给F-009；不实现长度前缀协议解析（F-003）与业务JSON（F-004）；单元/集成/回归测试通过，产物在target/ | 见git log | 设计9.2/10通过；代码验收9.5/10通过；ctest 6/6 passed |
-| F-003 | feature | 长度前缀协议编解码（定长头+正文，长度上限） | todo | Planner | 正确处理粘包/半包；超限拒绝；长度上限可配置/有默认；单元测试覆盖边界；异常有日志 | - | |
+| F-003 | feature | 长度前缀协议编解码（定长头+正文，长度上限） | done | Evaluator通过 | 定义固定长度头（含正文长度字段，网络字节序）与最大正文长度上限（默认+可配置，非法/超限拒绝）；提供编码（body->frame）与流式解码（bytes->frame）能力，正确处理粘包/半包/多包；解码错误（头非法、长度超限、长度溢出）返回明确错误且不产生无界缓冲；与F-002 `on_data`/`Connection::send`/`context`边界清晰，不实现F-004 JSON/认证/命令；单元测试覆盖正常、粘包、半包、多帧、边界长度、超限、畸形头；集成测试验证经TcpServer收发完整帧；回归`ctest`全通过；产物在target/ | 见git log | 设计9.3/10通过；代码验收9.6/10通过；ctest 8/8 passed |
 | F-004 | feature | JSON 命令协议定义与解析（请求/响应/错误码） | todo | Planner | 结构良好高效；版本/类型可扩展；非法输入安全拒绝；解析错误有日志 | - | |
 | F-005 | feature | 安全认证机制（客户端交互鉴权） | todo | Planner | 未认证请求拒绝；凭据不明文泄露；认证失败/成功有审计日志；流程可测试 | - | |
 | F-006 | feature | Linux 命令执行能力 | todo | Planner | 执行指定命令并返回结果；超时/错误处理；权限/输入安全限制；执行动作有日志且幂等策略明确 | - | |

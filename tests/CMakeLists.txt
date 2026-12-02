@@ -44,6 +44,24 @@ set_target_properties(tcp_server_integration_test PROPERTIES
 )
 add_test(NAME tcp_server_integration_test COMMAND tcp_server_integration_test)
 
+add_executable(frame_codec_test
+  unit/frame_codec_test.cpp
+)
+target_link_libraries(frame_codec_test PRIVATE actuator_protocol)
+set_target_properties(frame_codec_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME frame_codec_test COMMAND frame_codec_test)
+
+add_executable(tcp_frame_integration_test
+  integration/tcp_frame_integration_test.cpp
+)
+target_link_libraries(tcp_frame_integration_test PRIVATE actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_frame_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_frame_integration_test COMMAND tcp_frame_integration_test)
+
 add_executable(regression_smoke_test
   regression/regression_smoke_test.cpp
 )
