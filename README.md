@@ -74,3 +74,7 @@ mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
 ### 优雅退出
 
 主线程屏蔽 `SIGINT`/`SIGTERM`，由独立 `sigwait` 线程处理：收到 `SIGINT`（Ctrl-C）或 `SIGTERM` 后 `server.stop()`，完成 `server.stop()` → `server.run()` 返回 → 信号线程退出/join → 命令/上传执行器 `stop()`/join → 清空内部分发指针，进程退出码 0（运行期错误非 0）。
+
+## 客户端 shell 调用
+
+服务不是 HTTP，没有单独 client CLI；客户端需要发送 4 字节大端序长度头 + JSON body。`nc` 不能直接 `printf JSON | nc`，推荐用 `python3` shell 脚本。完整 `auth.login` + `command.exec` + `file.upload` 示例、协议格式、字段说明与脱敏注意见 [docs/client-shell.md](docs/client-shell.md)。
