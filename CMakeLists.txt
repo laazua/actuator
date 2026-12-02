@@ -19,6 +19,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic -Werror)
 endif()
 
+add_library(actuator_json INTERFACE)
+target_include_directories(actuator_json INTERFACE ${PROJECT_SOURCE_DIR}/third_party)
+
 add_subdirectory(src)
 enable_testing()
 add_subdirectory(tests)

@@ -69,3 +69,21 @@ set_target_properties(regression_smoke_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
 add_test(NAME regression_smoke_test COMMAND regression_smoke_test)
+
+add_executable(protocol_codec_test
+  unit/protocol_codec_test.cpp
+)
+target_link_libraries(protocol_codec_test PRIVATE actuator_protocol)
+set_target_properties(protocol_codec_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME protocol_codec_test COMMAND protocol_codec_test)
+
+add_executable(tcp_protocol_integration_test
+  integration/tcp_protocol_integration_test.cpp
+)
+target_link_libraries(tcp_protocol_integration_test PRIVATE actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_protocol_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_protocol_integration_test COMMAND tcp_protocol_integration_test)

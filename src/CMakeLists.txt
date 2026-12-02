@@ -8,10 +8,12 @@ target_compile_features(actuator_net PUBLIC cxx_std_20)
 
 add_library(actuator_protocol
   protocol/frame_codec.cpp
+  protocol/protocol_codec.cpp
 )
 
 target_include_directories(actuator_protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_protocol PUBLIC cxx_std_20)
+target_link_libraries(actuator_protocol PUBLIC actuator_json)
 
 add_executable(actuator
   main.cpp
