@@ -323,17 +323,16 @@ void test_loopback_oversized_frame_rejected() {
 
     std::atomic<bool> closed{false};
     actuator::net::Callbacks cbs;
-    cbs.on_accept = [pcfg](actuator::net::Connection& conn) {
-        conn.context() = std::make_shared<actuator::protocol::FrameDecoder>(pcfg);
+    cbs.on_accept = [pcfg, capture](actuator::net::Connection& conn) {
+        auto dec = std::make_shared<actuator::protocol::FrameDecoder>(pcfg);
+        dec->set_audit_logger(capture.get(), conn.id());
+        conn.context() = dec;
     };
-    cbs.on_data = [capture, sentinel](actuator::net::Connection& conn, std::span<const std::byte> data) {
+    cbs.on_data = [sentinel](actuator::net::Connection& conn, std::span<const std::byte> data) {
         auto& dec = *std::any_cast<std::shared_ptr<actuator::protocol::FrameDecoder>&>(conn.context());
         std::vector<std::vector<std::byte>> frames;
         auto st = dec.push(data, frames);
         if (!st.ok()) {
-            capture->log(actuator::log::LogLevel::Warn,
-                         "event=frame_decode_error conn_id=" + std::to_string(conn.id()) +
-                             " code=" + std::to_string(static_cast<int>(st.code())) + " msg=" + st.message());
             conn.close();
             return;
         }
@@ -363,8 +362,13 @@ void test_loopback_oversized_frame_rejected() {
 
     assert(wait_until([&] { return closed.load(); }, 3000));
 
-    // verify server logged decode error metadata but not payload
-    assert(wait_until([&] { return capture->contains("event=frame_decode_error"); }, 3000));
+    // verify src FrameDecoder logged decode error metadata but not payload
+    assert(wait_until(
+        [&] {
+            return capture->contains("event=protocol_error") && capture->contains("stage=frame_decode") &&
+                   capture->contains("request_id=<unknown>") && capture->contains("conn_id=");
+        },
+        3000));
     assert(!capture->contains(sentinel));
 
     // connection should be closed by server: recv should return 0 or error

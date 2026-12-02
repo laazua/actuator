@@ -13,6 +13,20 @@ namespace {
     return b > (std::numeric_limits<size_t>::max() - a);
 }
 
+[[nodiscard]] const char* FrameStatusCodeString(StatusCode code) noexcept {
+    switch (code) {
+        case StatusCode::Ok:
+            return "OK";
+        case StatusCode::InvalidArgument:
+            return "INVALID_ARGUMENT";
+        case StatusCode::LimitExceeded:
+            return "LIMIT_EXCEEDED";
+        case StatusCode::InvalidFrame:
+            return "INVALID_FRAME";
+    }
+    return "INVALID_FRAME";
+}
+
 }  // namespace
 
 FrameEncoder::FrameEncoder(FrameCodecConfig config) : config_(config), status_(ValidateFrameCodecConfig(config)) {}
@@ -70,6 +84,11 @@ FrameDecoder::FrameDecoder(FrameCodecConfig config) : config_(config), status_(V
     }
 }
 
+void FrameDecoder::set_audit_logger(actuator::log::Logger* logger, uint64_t conn_id) noexcept {
+    audit_logger_ = logger;
+    audit_conn_id_ = conn_id;
+}
+
 Status FrameDecoder::status() const noexcept {
     return status_;
 }
@@ -86,8 +105,19 @@ size_t FrameDecoder::buffered_bytes() const noexcept {
     return buffer_.size() - offset_;
 }
 
+void FrameDecoder::audit_error(const Status& error) const {
+    if (audit_logger_ == nullptr) {
+        return;
+    }
+    std::string msg = "event=protocol_error result=error conn_id=" + std::to_string(audit_conn_id_) +
+                      " request_id=<unknown> code=" + FrameStatusCodeString(error.code()) +
+                      " stage=frame_decode reason=" + error.message();
+    audit_logger_->log(actuator::log::LogLevel::Warn, msg);
+}
+
 Status FrameDecoder::fail(Status error) {
     failed_ = true;
+    audit_error(error);
     status_ = std::move(error);
     buffer_.clear();
     offset_ = 0;

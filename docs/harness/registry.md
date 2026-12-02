@@ -15,7 +15,7 @@
 | F-006 | feature | Linux 命令执行能力 | done | Evaluator通过 | 执行指定命令并返回结果；超时/错误处理；权限/输入安全限制；执行动作有日志且幂等策略明确；无shell注入；输出有界；不阻塞poll线程 | 见git log | 设计9.2/10通过；代码验收9.4/10通过(修复3阻塞项后复审)；ctest 16/16 passed |
 | F-007 | feature | 文件上传到指定路径 | done | Evaluator通过 | 已认证链路上支持file.upload分块上传；upload_root边界校验防穿越/symlink逃逸；分块有界原子提交；同upload_id+同offset+同data幂等，冲突CONFLICT；committed LRU有界；B6 post-false/shutdown收敛；审计日志元数据不含内容/base64/凭据；单元/集成/回归通过 | 见git log | 设计9.4/10通过；代码验收9.4/10通过(修复2阻塞项后复审)；ctest 19/19 passed |
 | F-008 | feature | 幂等与安全控制（动作去重/状态校验/权限边界） | done | Evaluator通过 | command.exec连接级有界幂等去重；同key同指纹命中一致结果不重复执行；冲突CONFLICT；in-flight BUSY；allowed_commands策略拒绝FORBIDDEN无副作用；关键决策元数据日志脱敏；单元/集成/回归通过 | 见git log | 设计9.6/10通过；代码验收9.5/10通过；ctest 20/20 passed |
-| F-009 | feature | 日志系统（所有动作可审计） | todo | Planner | 覆盖连接、认证、命令、上传、错误；含时间/请求ID/动作/结果/错误；低开销 | - | |
+| F-009 | feature | 日志系统（所有动作可审计） | done | Evaluator通过 | 覆盖连接、认证、命令、上传、错误；每条审计日志含时间戳/级别/动作(event)/结果(code/result)/错误信息(如有)；请求链路日志含 request_id，连接级事件含 conn_id；提供可注入的轻量 Logger 实现（时间戳+统一格式），默认低开销；日志不泄露 payload/auth/credential/args/stdout/stderr/原始路径等敏感信息；单元/集成/回归通过，产物在 target/ | 见git log | 设计9.3/10通过；代码验收9.5/10通过(修复2阻塞项后复审：src级protocol_error生产接入、审计集成覆盖补齐)；ctest 24/24 passed |
 | F-010 | feature | 集成测试与回归测试套件 | todo | Planner | 覆盖核心协议、认证、命令、上传；回归可一键运行；产物在 target/ | - | |
 
 ## Bug/优化记录

@@ -213,6 +213,23 @@ void ProtocolCodec::register_type(std::string type) {
     }
 }
 
+void ProtocolCodec::set_audit_logger(actuator::log::Logger* logger) noexcept {
+    // Not thread-safe with parse_request; set during initialization/read-only phase.
+    audit_logger_ = logger;
+}
+
+void ProtocolCodec::audit_parse_error(uint64_t conn_id, const ProtocolError& err) const {
+    if (audit_logger_ == nullptr) {
+        return;
+    }
+    const std::string req_id = err.request_id.empty() ? "<unknown>" : err.request_id;
+    std::string msg = "event=protocol_error result=error conn_id=" + std::to_string(conn_id) +
+                      " request_id=" + req_id +
+                      " code=" + std::string(ErrorCodeString(err.code)) +
+                      " stage=protocol_parse";
+    audit_logger_->log(actuator::log::LogLevel::Warn, msg);
+}
+
 bool ProtocolCodec::is_known_type(std::string_view type) const {
     return known_types_.find(std::string(type)) != known_types_.end();
 }
@@ -221,16 +238,20 @@ const ProtocolLimits& ProtocolCodec::limits() const noexcept {
     return limits_;
 }
 
-ProtocolResult<Request> ProtocolCodec::parse_request(std::span<const std::byte> body) const {
+ProtocolResult<Request> ProtocolCodec::parse_request(std::span<const std::byte> body, uint64_t conn_id) const {
+    auto fail = [this, conn_id](ProtocolError err) {
+        audit_parse_error(conn_id, err);
+        return ProtocolResult<Request>::Fail(std::move(err));
+    };
     try {
         if (body.empty()) {
-            return ProtocolResult<Request>::Fail(MakeError(ProtocolErrorCode::InvalidJson, "empty body", "", ""));
+            return fail(MakeError(ProtocolErrorCode::InvalidJson, "empty body", "", ""));
         }
 
         const std::string input = BytesToString(body);
         Json root = Json::parse(input, nullptr, false);
         if (root.is_discarded()) {
-            return ProtocolResult<Request>::Fail(MakeError(ProtocolErrorCode::InvalidJson, "invalid json", "", ""));
+            return fail(MakeError(ProtocolErrorCode::InvalidJson, "invalid json", "", ""));
         }
 
         // Best-effort id extraction from parsed root (safe only).
@@ -244,73 +265,73 @@ ProtocolResult<Request> ProtocolCodec::parse_request(std::span<const std::byte> 
             safe_request_id.clear();
         }
         if (sax.duplicate_found()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "duplicate top-level field", "", safe_request_id));
         }
         // If SAX reported parse error but DOM parse succeeded, treat as invalid JSON defensively.
         if (sax.parse_error_found()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidJson, "invalid json", "", safe_request_id));
         }
 
         if (!root.is_object()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "request must be object", "", ""));
         }
 
         if (!CheckStructureLimits(root, limits_)) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::LimitExceeded, "structure limit exceeded", "", safe_request_id));
         }
 
         // v
         auto v_it = root.find("v");
         if (v_it == root.end() || !v_it->is_number_integer()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: v", "v", safe_request_id));
         }
         const auto v = v_it->get<int>();
         if (v != kProtocolVersion) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::UnsupportedVersion, "unsupported version", "v", safe_request_id));
         }
 
         // id
         auto id_it = root.find("id");
         if (id_it == root.end() || !id_it->is_string()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: id", "id", ""));
         }
         const std::string& id = id_it->get_ref<const std::string&>();
         if (id.empty() || HasControlChars(id)) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: id", "id", ""));
         }
         if (id.size() > limits_.max_id_bytes) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::LimitExceeded, "id too long", "id", ""));
         }
 
         // type
         auto type_it = root.find("type");
         if (type_it == root.end() || !type_it->is_string()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: type", "type", id));
         }
         const std::string& type = type_it->get_ref<const std::string&>();
         if (type.empty() || HasControlChars(type)) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: type", "type", id));
         }
         if (type.size() > limits_.max_type_bytes) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::LimitExceeded, "type too long", "type", id));
         }
 
         // payload
         auto payload_it = root.find("payload");
         if (payload_it == root.end() || !payload_it->is_object()) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: payload", "payload", id));
         }
 
@@ -319,14 +340,14 @@ ProtocolResult<Request> ProtocolCodec::parse_request(std::span<const std::byte> 
         auto auth_it = root.find("auth");
         if (auth_it != root.end()) {
             if (!auth_it->is_object()) {
-                return ProtocolResult<Request>::Fail(
+                return fail(
                     MakeError(ProtocolErrorCode::InvalidRequest, "invalid field: auth", "auth", id));
             }
             auth = *auth_it;
         }
 
         if (!is_known_type(type)) {
-            return ProtocolResult<Request>::Fail(
+            return fail(
                 MakeError(ProtocolErrorCode::UnknownType, "unknown type", "type", id));
         }
 
@@ -338,9 +359,9 @@ ProtocolResult<Request> ProtocolCodec::parse_request(std::span<const std::byte> 
         req.auth = std::move(auth);
         return ProtocolResult<Request>::Success(std::move(req));
     } catch (const std::exception&) {
-        return ProtocolResult<Request>::Fail(MakeError(ProtocolErrorCode::InternalError, "internal error", "", ""));
+        return fail(MakeError(ProtocolErrorCode::InternalError, "internal error", "", ""));
     } catch (...) {
-        return ProtocolResult<Request>::Fail(MakeError(ProtocolErrorCode::InternalError, "internal error", "", ""));
+        return fail(MakeError(ProtocolErrorCode::InternalError, "internal error", "", ""));
     }
 }
 

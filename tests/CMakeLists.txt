@@ -179,3 +179,24 @@ set_target_properties(tcp_upload_integration_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
 add_test(NAME tcp_upload_integration_test COMMAND tcp_upload_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_executable(stderr_logger_test unit/stderr_logger_test.cpp)
+target_link_libraries(stderr_logger_test PRIVATE actuator_log Threads::Threads)
+set_target_properties(stderr_logger_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME stderr_logger_test COMMAND stderr_logger_test)
+
+add_executable(protocol_audit_log_test unit/protocol_audit_log_test.cpp)
+target_link_libraries(protocol_audit_log_test PRIVATE actuator_log actuator_protocol)
+set_target_properties(protocol_audit_log_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME protocol_audit_log_test COMMAND protocol_audit_log_test)
+
+add_executable(log_redaction_test unit/log_redaction_test.cpp)
+target_link_libraries(log_redaction_test PRIVATE actuator_log actuator_net actuator_protocol actuator_auth actuator_command actuator_upload Threads::Threads)
+set_target_properties(log_redaction_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME log_redaction_test COMMAND log_redaction_test)
+
+add_executable(tcp_audit_log_integration_test integration/tcp_audit_log_integration_test.cpp)
+target_link_libraries(tcp_audit_log_integration_test PRIVATE
+  actuator_dispatch actuator_log actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_audit_log_integration_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME tcp_audit_log_integration_test COMMAND tcp_audit_log_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

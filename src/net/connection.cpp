@@ -47,8 +47,8 @@ Status Connection::send(std::span<const std::byte> data) {
     const size_t queued = queued_bytes();
     if (queued + data.size() > max_write_queue_bytes_) {
         server_->log(actuator::log::LogLevel::Warn,
-                     "event=send_queue_limit conn_id=" + std::to_string(id_) +
-                         " queued=" + std::to_string(queued) +
+                     "event=send_queue_limit result=reject code=LIMIT_EXCEEDED reason=send_queue_limit conn_id=" +
+                         std::to_string(id_) + " queued=" + std::to_string(queued) +
                          " limit=" + std::to_string(max_write_queue_bytes_));
         return Status::LimitExceeded("write queue limit exceeded");
     }

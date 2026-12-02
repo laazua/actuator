@@ -128,7 +128,7 @@ void TcpServer::del_epoll(int fd) noexcept {
         const int err = errno;
         if (err != ENOENT && err != EBADF) {
             log(actuator::log::LogLevel::Warn,
-                "event=epoll_del_error fd=" + std::to_string(fd) + " ec=" + std::to_string(err));
+                "event=epoll_del_error result=error fd=" + std::to_string(fd) + " ec=" + std::to_string(err));
         }
     }
 }
@@ -214,7 +214,8 @@ Status TcpServer::init_epoll_and_wakeup() {
     Status st = add_epoll(listen_fd_.get(), EPOLLIN);
     if (!st.ok()) {
         log(actuator::log::LogLevel::Error,
-            "event=error stage=epoll_add_listen ec=" + std::to_string(st.error_code().value()) + " msg=" + st.message());
+            "event=error result=error stage=epoll_add_listen ec=" + std::to_string(st.error_code().value()) +
+                " msg=" + st.message());
         wakeup_fd_.reset();
         epoll_fd_.reset();
         return st;
@@ -222,7 +223,8 @@ Status TcpServer::init_epoll_and_wakeup() {
     st = add_epoll(wakeup_fd_.get(), EPOLLIN);
     if (!st.ok()) {
         log(actuator::log::LogLevel::Error,
-            "event=error stage=epoll_add_wakeup ec=" + std::to_string(st.error_code().value()) + " msg=" + st.message());
+            "event=error result=error stage=epoll_add_wakeup ec=" + std::to_string(st.error_code().value()) +
+                " msg=" + st.message());
         del_epoll(listen_fd_.get());
         wakeup_fd_.reset();
         epoll_fd_.reset();
@@ -253,7 +255,7 @@ Status TcpServer::start() {
     const Status lst = init_listen_socket();
     if (!lst.ok()) {
         log(actuator::log::LogLevel::Error,
-            "event=error stage=listen msg=" + lst.message());
+            "event=error result=error stage=listen msg=" + lst.message());
         listen_fd_.reset();
         return lst;
     }
@@ -271,7 +273,7 @@ Status TcpServer::start() {
     }
     running_ = true;
     log(actuator::log::LogLevel::Info,
-        "event=listen bind=" + config_.bind_address + " local_port=" + std::to_string(local_port_) +
+        "event=listen result=ok bind=" + config_.bind_address + " local_port=" + std::to_string(local_port_) +
             " backlog=" + std::to_string(config_.backlog));
     return Status::Ok();
 }
@@ -304,7 +306,7 @@ void TcpServer::wakeup() noexcept {
     const ssize_t n = ::write(wakeup_fd_.get(), &one, sizeof(one));
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
         log(actuator::log::LogLevel::Warn,
-            "event=error stage=wakeup_write ec=" + std::to_string(errno_ec().value()));
+            "event=error result=error stage=wakeup_write ec=" + std::to_string(errno_ec().value()));
     }
 }
 
@@ -353,9 +355,10 @@ void TcpServer::drain_posted_tasks() noexcept {
             t();
         } catch (const std::exception&) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=posted_task msg=exception");
+                "event=error result=error stage=posted_task reason=callback_exception msg=exception");
         } catch (...) {
-            log(actuator::log::LogLevel::Error, "event=error stage=posted_task msg=unknown");
+            log(actuator::log::LogLevel::Error,
+                "event=error result=error stage=posted_task reason=callback_exception msg=unknown");
         }
     }
 }
@@ -370,7 +373,7 @@ void TcpServer::stop() {
         const ssize_t n = ::write(wakeup_fd_.get(), &one, sizeof(one));
         if (n < 0) {
             log(actuator::log::LogLevel::Warn,
-                "event=error stage=stop_wakeup ec=" + std::to_string(errno_ec().value()));
+                "event=error result=error stage=stop_wakeup ec=" + std::to_string(errno_ec().value()));
         }
     }
     (void)was_requested;
@@ -429,20 +432,23 @@ void TcpServer::request_epollout(Connection& conn) {
 
 void TcpServer::dispatch_on_error(Connection* conn, std::string_view stage, const std::error_code& ec) {
     log(actuator::log::LogLevel::Error,
-        "event=error stage=" + std::string(stage) +
+        "event=error result=error stage=" + std::string(stage) +
             (conn != nullptr ? " conn_id=" + std::to_string(conn->id()) + " fd=" + std::to_string(conn->fd()) : "") +
             " ec=" + std::to_string(ec.value()) + " msg=" + ec.message());
     if (callbacks_.on_error) {
         try {
             callbacks_.on_error(conn, stage, ec);
-        } catch (const std::exception& ex) {
+        } catch (const std::exception&) {
             log(actuator::log::LogLevel::Error,
-                std::string("event=error stage=on_error_callback msg=") + ex.what());
+                std::string("event=error result=error stage=on_error_callback reason=callback_exception msg=exception") +
+                    (conn != nullptr ? " conn_id=" + std::to_string(conn->id()) : ""));
             if (conn != nullptr) {
                 mark_close(*conn, "callback_exception");
             }
         } catch (...) {
-            log(actuator::log::LogLevel::Error, "event=error stage=on_error_callback msg=unknown");
+            log(actuator::log::LogLevel::Error,
+                std::string("event=error result=error stage=on_error_callback reason=callback_exception msg=unknown") +
+                    (conn != nullptr ? " conn_id=" + std::to_string(conn->id()) : ""));
             if (conn != nullptr) {
                 mark_close(*conn, "callback_exception");
             }
@@ -454,13 +460,15 @@ void TcpServer::dispatch_on_accept(Connection& conn) {
     if (callbacks_.on_accept) {
         try {
             callbacks_.on_accept(conn);
-        } catch (const std::exception& ex) {
+        } catch (const std::exception&) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_accept conn_id=" + std::to_string(conn.id()) + " msg=" + ex.what());
+                "event=error result=error stage=on_accept conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=exception");
             mark_close(conn, "callback_exception");
         } catch (...) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_accept conn_id=" + std::to_string(conn.id()) + " msg=unknown");
+                "event=error result=error stage=on_accept conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=unknown");
             mark_close(conn, "callback_exception");
         }
     }
@@ -470,13 +478,15 @@ void TcpServer::dispatch_on_data(Connection& conn, std::span<const std::byte> da
     if (callbacks_.on_data) {
         try {
             callbacks_.on_data(conn, data);
-        } catch (const std::exception& ex) {
+        } catch (const std::exception&) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_data conn_id=" + std::to_string(conn.id()) + " msg=" + ex.what());
+                "event=error result=error stage=on_data conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=exception");
             mark_close(conn, "callback_exception");
         } catch (...) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_data conn_id=" + std::to_string(conn.id()) + " msg=unknown");
+                "event=error result=error stage=on_data conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=unknown");
             mark_close(conn, "callback_exception");
         }
     }
@@ -490,12 +500,14 @@ void TcpServer::dispatch_on_close(Connection& conn, std::string_view reason) {
     if (callbacks_.on_close) {
         try {
             callbacks_.on_close(conn, reason);
-        } catch (const std::exception& ex) {
+        } catch (const std::exception&) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_close conn_id=" + std::to_string(conn.id()) + " msg=" + ex.what());
+                "event=error result=error stage=on_close conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=exception");
         } catch (...) {
             log(actuator::log::LogLevel::Error,
-                "event=error stage=on_close conn_id=" + std::to_string(conn.id()) + " msg=unknown");
+                "event=error result=error stage=on_close conn_id=" + std::to_string(conn.id()) +
+                    " reason=callback_exception msg=unknown");
         }
     }
 }
@@ -511,7 +523,7 @@ void TcpServer::accept_loop() {
 
             if (connections_.size() >= config_.max_connections) {
                 log(actuator::log::LogLevel::Warn,
-                    "event=connection_limit peer=" + peer_to_string(peer) +
+                    "event=connection_limit result=reject code=LIMIT_EXCEEDED reason=connection_limit peer=" + peer_to_string(peer) +
                         " max_connections=" + std::to_string(config_.max_connections));
                 // ufd closes automatically
                 continue;
@@ -525,7 +537,7 @@ void TcpServer::accept_loop() {
                                                            config_.read_buffer_size, config_.max_write_queue_bytes, *this);
             if (!inserted) {
                 log(actuator::log::LogLevel::Error,
-                    "event=error stage=accept_insert fd=" + std::to_string(fd) + " msg=duplicate fd");
+                    "event=error result=error stage=accept_insert fd=" + std::to_string(fd) + " msg=duplicate fd");
                 continue;
             }
 
@@ -533,14 +545,14 @@ void TcpServer::accept_loop() {
             const Status st = add_epoll(fd, events);
             if (!st.ok()) {
                 log(actuator::log::LogLevel::Error,
-                    "event=error stage=epoll_add_client fd=" + std::to_string(fd) +
+                    "event=error result=error stage=epoll_add_client fd=" + std::to_string(fd) +
                         " ec=" + std::to_string(st.error_code().value()) + " msg=" + st.message());
                 connections_.erase(fd);  // rollback: destroys Connection -> closes fd
                 continue;
             }
 
             log(actuator::log::LogLevel::Info,
-                "event=accept conn_id=" + std::to_string(conn_id) + " fd=" + std::to_string(fd) +
+                "event=accept result=ok conn_id=" + std::to_string(conn_id) + " fd=" + std::to_string(fd) +
                     " peer=" + peer_to_string(it->second.peer()));
             dispatch_on_accept(it->second);
             continue;
@@ -554,7 +566,7 @@ void TcpServer::accept_loop() {
         }
         const std::error_code ec = errno_ec();
         log(actuator::log::LogLevel::Error,
-            "event=error stage=accept ec=" + std::to_string(ec.value()) + " msg=" + ec.message());
+            "event=error result=error stage=accept ec=" + std::to_string(ec.value()) + " msg=" + ec.message());
         dispatch_on_error(nullptr, "accept", ec);
         break;
     }
@@ -698,7 +710,7 @@ void TcpServer::cleanup_pending_closes() {
         if (!conn.close_notified_) {
             const std::string reason = conn.close_reason().empty() ? "close" : conn.close_reason();
             log(actuator::log::LogLevel::Info,
-                "event=close conn_id=" + std::to_string(conn.id()) + " fd=" + std::to_string(conn.fd()) +
+                "event=close result=ok conn_id=" + std::to_string(conn.id()) + " fd=" + std::to_string(conn.fd()) +
                     " peer=" + peer_to_string(conn.peer()) + " reason=" + reason);
             dispatch_on_close(conn, reason);
         }
@@ -749,7 +761,7 @@ void TcpServer::shutdown_internal() {
 
     if (running_) {
         log(actuator::log::LogLevel::Info,
-            "event=shutdown local_port=" + std::to_string(local_port_) +
+            "event=shutdown result=ok local_port=" + std::to_string(local_port_) +
                 " closed_connections=" + std::to_string(closed_connections));
     }
     running_ = false;

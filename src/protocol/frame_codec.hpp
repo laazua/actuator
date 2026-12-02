@@ -1,5 +1,6 @@
 #pragma once
 
+#include "net/logger.hpp"
 #include "protocol/frame.hpp"
 #include "protocol/status.hpp"
 
@@ -33,6 +34,8 @@ class FrameDecoder {
 public:
     explicit FrameDecoder(FrameCodecConfig config = {});
 
+    void set_audit_logger(actuator::log::Logger* logger, uint64_t conn_id = 0) noexcept;
+
     [[nodiscard]] Status status() const noexcept;
     [[nodiscard]] bool failed() const noexcept;
     [[nodiscard]] const FrameCodecConfig& config() const noexcept;
@@ -49,12 +52,15 @@ public:
 private:
     [[nodiscard]] Status fail(Status error);
     void compact_if_needed();
+    void audit_error(const Status& error) const;
 
     FrameCodecConfig config_{};
     Status status_ = Status::Ok();
     bool failed_ = false;
     std::vector<std::byte> buffer_;
     size_t offset_ = 0;
+    actuator::log::Logger* audit_logger_ = nullptr;
+    uint64_t audit_conn_id_ = 0;
 };
 
 }  // namespace actuator::protocol

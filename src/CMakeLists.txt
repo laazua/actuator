@@ -6,6 +6,13 @@ add_library(actuator_net
 target_include_directories(actuator_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_net PUBLIC cxx_std_20)
 
+add_library(actuator_log
+  log/stderr_logger.cpp
+)
+
+target_include_directories(actuator_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_log PUBLIC cxx_std_20)
+
 add_library(actuator_protocol
   protocol/frame_codec.cpp
   protocol/protocol_codec.cpp
@@ -51,6 +58,20 @@ add_library(actuator_upload
 target_include_directories(actuator_upload PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_upload PUBLIC cxx_std_20)
 target_link_libraries(actuator_upload PUBLIC actuator_protocol actuator_net Threads::Threads)
+
+add_library(actuator_dispatch
+  dispatch/connection_handler.cpp
+)
+
+target_include_directories(actuator_dispatch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_dispatch PUBLIC cxx_std_20)
+target_link_libraries(actuator_dispatch PUBLIC
+  actuator_auth
+  actuator_command
+  actuator_upload
+  actuator_protocol
+  actuator_net
+)
 
 add_executable(actuator
   main.cpp
