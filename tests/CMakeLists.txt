@@ -70,6 +70,16 @@ set_target_properties(regression_smoke_test PROPERTIES
 )
 add_test(NAME regression_smoke_test COMMAND regression_smoke_test)
 
+add_executable(core_end_to_end_regression_test
+  regression/core_end_to_end_regression_test.cpp
+)
+target_link_libraries(core_end_to_end_regression_test PRIVATE
+  actuator_dispatch actuator_log actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(core_end_to_end_regression_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME core_end_to_end_regression_test COMMAND core_end_to_end_regression_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
 add_executable(protocol_codec_test
   unit/protocol_codec_test.cpp
 )
@@ -200,3 +210,66 @@ target_link_libraries(tcp_audit_log_integration_test PRIVATE
   actuator_dispatch actuator_log actuator_upload actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
 set_target_properties(tcp_audit_log_integration_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
 add_test(NAME tcp_audit_log_integration_test COMMAND tcp_audit_log_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# F-010: regression suite labels (all existing + core e2e)
+set_tests_properties(
+  smoke_test
+  unique_fd_test
+  tcp_server_config_test
+  connection_send_buffer_test
+  tcp_server_integration_test
+  frame_codec_test
+  tcp_frame_integration_test
+  regression_smoke_test
+  core_end_to_end_regression_test
+  protocol_codec_test
+  tcp_protocol_integration_test
+  auth_test
+  tcp_auth_integration_test
+  command_idempotency_test
+  command_dispatcher_test
+  command_runner_test
+  tcp_server_post_test
+  tcp_command_integration_test
+  upload_path_test
+  upload_dispatcher_test
+  tcp_upload_integration_test
+  stderr_logger_test
+  protocol_audit_log_test
+  log_redaction_test
+  tcp_audit_log_integration_test
+  PROPERTIES LABELS "regression"
+)
+
+add_custom_target(regression
+  DEPENDS
+    smoke_test
+    unique_fd_test
+    tcp_server_config_test
+    connection_send_buffer_test
+    tcp_server_integration_test
+    frame_codec_test
+    tcp_frame_integration_test
+    regression_smoke_test
+    core_end_to_end_regression_test
+    protocol_codec_test
+    tcp_protocol_integration_test
+    auth_test
+    tcp_auth_integration_test
+    command_idempotency_test
+    command_dispatcher_test
+    command_runner_test
+    tcp_server_post_test
+    tcp_command_integration_test
+    upload_path_test
+    upload_dispatcher_test
+    tcp_upload_integration_test
+    stderr_logger_test
+    protocol_audit_log_test
+    log_redaction_test
+    tcp_audit_log_integration_test
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/../regression
+  COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L regression --output-on-failure --output-log ${CMAKE_BINARY_DIR}/../regression/ctest-regression.log
+  USES_TERMINAL
+  VERBATIM
+)
