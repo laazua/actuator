@@ -24,6 +24,18 @@ target_include_directories(actuator_auth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_auth PUBLIC cxx_std_20)
 target_link_libraries(actuator_auth PUBLIC actuator_protocol)
 
+find_package(Threads REQUIRED)
+
+add_library(actuator_command
+  command/command_runner.cpp
+  command/command_executor.cpp
+  command/command_dispatcher.cpp
+)
+
+target_include_directories(actuator_command PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_command PUBLIC cxx_std_20)
+target_link_libraries(actuator_command PUBLIC actuator_protocol actuator_net Threads::Threads)
+
 add_executable(actuator
   main.cpp
 )

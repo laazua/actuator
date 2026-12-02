@@ -48,7 +48,14 @@ void test_error_code_string_stable() {
     assert(ErrorCodeString(ProtocolErrorCode::Forbidden) == "FORBIDDEN");
     assert(ErrorCodeString(ProtocolErrorCode::NotFound) == "NOT_FOUND");
     assert(ErrorCodeString(ProtocolErrorCode::Conflict) == "CONFLICT");
+    assert(ErrorCodeString(ProtocolErrorCode::Timeout) == "TIMEOUT");
+    assert(ErrorCodeString(ProtocolErrorCode::ExecFailed) == "EXEC_FAILED");
+    assert(ErrorCodeString(ProtocolErrorCode::Busy) == "BUSY");
     assert(ErrorCodeString(ProtocolErrorCode::InternalError) == "INTERNAL_ERROR");
+
+    assert(actuator::protocol::ErrorCodeMessage(ProtocolErrorCode::Timeout) == "command execution timeout");
+    assert(actuator::protocol::ErrorCodeMessage(ProtocolErrorCode::ExecFailed) == "command execution failed");
+    assert(actuator::protocol::ErrorCodeMessage(ProtocolErrorCode::Busy) == "server busy");
 }
 
 void test_parse_valid_request_minimal() {

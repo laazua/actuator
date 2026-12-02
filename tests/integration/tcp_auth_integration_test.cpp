@@ -1,6 +1,8 @@
 #include "auth/auth_gate.hpp"
 #include "auth/auth_state.hpp"
 #include "auth/authenticator.hpp"
+#include "command/command_dispatcher.hpp"
+#include "command/command_executor.hpp"
 #include "net/tcp_server.hpp"
 #include "protocol/frame_codec.hpp"
 #include "protocol/protocol_codec.hpp"
@@ -173,7 +175,14 @@ void send_request_and_get_response(int fd, std::string_view req_json, DecodedRes
     recv_one_response(fd, out);
 }
 
-actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std::string& cred) {
+struct DispatchContext {
+    actuator::command::CommandExecutor* exec = nullptr;
+    actuator::command::CommandDispatcher* disp = nullptr;
+    actuator::net::TcpServer* server = nullptr;
+};
+
+actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std::string& cred,
+                                             std::shared_ptr<DispatchContext> dctx = nullptr) {
     auto auth = actuator::auth::Authenticator::Create(actuator::auth::AuthConfig{user, cred, 256, 256});
     assert(auth.ok());
     auto gate = std::make_shared<actuator::auth::AuthGate>(std::move(*auth.value), nullptr);
@@ -184,7 +193,7 @@ actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std:
         state->decoder = std::make_shared<actuator::protocol::FrameDecoder>();
         conn.context() = state;
     };
-    cbs.on_data = [gate](actuator::net::Connection& conn, std::span<const std::byte> data) {
+    cbs.on_data = [gate, dctx](actuator::net::Connection& conn, std::span<const std::byte> data) {
         auto& state = *std::any_cast<std::shared_ptr<actuator::auth::ConnectionProtocolState>&>(conn.context());
         static thread_local actuator::protocol::ProtocolCodec codec;
         actuator::protocol::FrameEncoder encoder;
@@ -197,16 +206,28 @@ actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std:
         for (auto& body : frames) {
             auto req = codec.parse_request(std::span<const std::byte>(body.data(), body.size()));
             actuator::protocol::Response resp;
+            bool send_resp = true;
             if (!req.ok()) {
                 resp = codec.make_error(req.error.request_id, req.error.code, req.error.msg, req.error.field);
             } else {
                 auto gr = gate->Process(state.auth, *req.value, conn.id());
                 if (gr.handled) {
                     resp = std::move(gr.response);
+                } else if (req.value->type == "command.exec" && dctx && dctx->disp != nullptr) {
+                    auto dr = dctx->disp->Dispatch(*req.value, conn.id(), conn.fd());
+                    if (dr.async_started) {
+                        send_resp = false;
+                    } else if (dr.has_immediate) {
+                        resp = std::move(dr.immediate_response);
+                    } else {
+                        resp = codec.make_ok(req.value->id, nlohmann::json::object());
+                    }
                 } else {
-                    // Authenticated placeholder dispatch (no F-006/F-007 business).
                     resp = codec.make_ok(req.value->id, nlohmann::json::object());
                 }
+            }
+            if (!send_resp) {
+                continue;
             }
             auto bytes = codec.serialize_response(resp);
             assert(bytes.ok());
@@ -250,7 +271,13 @@ void test_auth_login_success_then_command_exec_allowed() {
     actuator::net::TcpServerConfig cfg;
     cfg.bind_address = "127.0.0.1";
     cfg.port = 0;
-    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret"));
+    auto dctx = std::make_shared<DispatchContext>();
+    actuator::command::CommandExecutor exec;
+    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret", dctx));
+    actuator::command::CommandDispatcher disp(server, exec, actuator::protocol::ProtocolCodec{});
+    dctx->exec = &exec;
+    dctx->disp = &disp;
+    dctx->server = &server;
     assert(server.start().ok());
     std::atomic<bool> running{false};
     std::thread th([&] { run_server(server, running); });
@@ -264,13 +291,16 @@ void test_auth_login_success_then_command_exec_allowed() {
     assert(login.data.value("authenticated", false) == true);
 
     DecodedResponse cmd;
-    send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{}})", cmd);
+    send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/true","args":[]}})", cmd);
     assert(cmd.ok == true);
     assert(cmd.code == "OK");
+    assert(cmd.data.value("exit_code", -999) == 0);
+    assert(cmd.data.value("timed_out", true) == false);
 
     ::close(fd);
     server.stop();
     th.join();
+    exec.stop();
 }
 
 void test_auth_login_wrong_credential() {
@@ -324,7 +354,13 @@ void test_auth_login_repeat_idempotent() {
     actuator::net::TcpServerConfig cfg;
     cfg.bind_address = "127.0.0.1";
     cfg.port = 0;
-    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret"));
+    auto dctx = std::make_shared<DispatchContext>();
+    actuator::command::CommandExecutor exec;
+    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret", dctx));
+    actuator::command::CommandDispatcher disp(server, exec, actuator::protocol::ProtocolCodec{});
+    dctx->exec = &exec;
+    dctx->disp = &disp;
+    dctx->server = &server;
     assert(server.start().ok());
     std::atomic<bool> running{false};
     std::thread th([&] { run_server(server, running); });
@@ -343,12 +379,14 @@ void test_auth_login_repeat_idempotent() {
     send_request_and_get_response(fd, R"({"v":1,"id":"l3","type":"auth.login","payload":{"username":"admin","credential":"bad"}})", bad);
     assert(bad.code == "UNAUTHORIZED");
     DecodedResponse cmd;
-    send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{}})", cmd);
+    send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/true","args":[]}})", cmd);
     assert(cmd.code == "OK");
+    assert(cmd.data.value("exit_code", -999) == 0);
 
     ::close(fd);
     server.stop();
     th.join();
+    exec.stop();
 }
 
 void test_disconnect_clears_auth_state() {
@@ -469,7 +507,13 @@ void test_sticky_and_split_auth_requests() {
     actuator::net::TcpServerConfig cfg;
     cfg.bind_address = "127.0.0.1";
     cfg.port = 0;
-    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret"));
+    auto dctx = std::make_shared<DispatchContext>();
+    actuator::command::CommandExecutor exec;
+    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret", dctx));
+    actuator::command::CommandDispatcher disp(server, exec, actuator::protocol::ProtocolCodec{});
+    dctx->exec = &exec;
+    dctx->disp = &disp;
+    dctx->server = &server;
     assert(server.start().ok());
     std::atomic<bool> running{false};
     std::thread th([&] { run_server(server, running); });
@@ -479,7 +523,7 @@ void test_sticky_and_split_auth_requests() {
     {
         int fd = connect_to(server.local_port());
         auto f1 = encode_frame(R"({"v":1,"id":"l1","type":"auth.login","payload":{"username":"admin","credential":"s3cret"}})");
-        auto f2 = encode_frame(R"({"v":1,"id":"c1","type":"command.exec","payload":{}})");
+        auto f2 = encode_frame(R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/true","args":[]}})");
         std::vector<std::byte> wire;
         wire.insert(wire.end(), f1.begin(), f1.end());
         wire.insert(wire.end(), f2.begin(), f2.end());
@@ -520,13 +564,20 @@ void test_sticky_and_split_auth_requests() {
 
     server.stop();
     th.join();
+    exec.stop();
 }
 
 void test_concurrent_connections_independent_auth_state() {
     actuator::net::TcpServerConfig cfg;
     cfg.bind_address = "127.0.0.1";
     cfg.port = 0;
-    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret"));
+    auto dctx = std::make_shared<DispatchContext>();
+    actuator::command::CommandExecutor exec;
+    actuator::net::TcpServer server(cfg, make_auth_callbacks("admin", "s3cret", dctx));
+    actuator::command::CommandDispatcher disp(server, exec, actuator::protocol::ProtocolCodec{});
+    dctx->exec = &exec;
+    dctx->disp = &disp;
+    dctx->server = &server;
     assert(server.start().ok());
     std::atomic<bool> running{false};
     std::thread th([&] { run_server(server, running); });
@@ -540,7 +591,7 @@ void test_concurrent_connections_independent_auth_state() {
     assert(login_a.code == "OK");
 
     DecodedResponse cmd_a;
-    send_request_and_get_response(fd_a, R"({"v":1,"id":"ca","type":"command.exec","payload":{}})", cmd_a);
+    send_request_and_get_response(fd_a, R"({"v":1,"id":"ca","type":"command.exec","payload":{"command":"/bin/true","args":[]}})", cmd_a);
     assert(cmd_a.code == "OK");
 
     DecodedResponse cmd_b;
@@ -557,6 +608,7 @@ void test_concurrent_connections_independent_auth_state() {
     ::close(fd_b);
     server.stop();
     th.join();
+    exec.stop();
 }
 
 }  // namespace

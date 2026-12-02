@@ -100,8 +100,45 @@ add_test(NAME auth_test COMMAND auth_test)
 add_executable(tcp_auth_integration_test
   integration/tcp_auth_integration_test.cpp
 )
-target_link_libraries(tcp_auth_integration_test PRIVATE actuator_auth actuator_protocol actuator_net Threads::Threads)
+target_link_libraries(tcp_auth_integration_test PRIVATE actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
 set_target_properties(tcp_auth_integration_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
 add_test(NAME tcp_auth_integration_test COMMAND tcp_auth_integration_test)
+
+add_executable(command_dispatcher_test
+  unit/command_dispatcher_test.cpp
+)
+target_link_libraries(command_dispatcher_test PRIVATE actuator_command actuator_protocol Threads::Threads)
+set_target_properties(command_dispatcher_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME command_dispatcher_test COMMAND command_dispatcher_test)
+
+add_executable(command_runner_test
+  unit/command_runner_test.cpp
+)
+target_link_libraries(command_runner_test PRIVATE actuator_command actuator_protocol Threads::Threads)
+set_target_properties(command_runner_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME command_runner_test COMMAND command_runner_test)
+
+add_executable(tcp_server_post_test
+  unit/tcp_server_post_test.cpp
+)
+target_link_libraries(tcp_server_post_test PRIVATE actuator_net Threads::Threads)
+set_target_properties(tcp_server_post_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_server_post_test COMMAND tcp_server_post_test)
+
+add_executable(tcp_command_integration_test
+  integration/tcp_command_integration_test.cpp
+)
+target_link_libraries(tcp_command_integration_test PRIVATE
+  actuator_command actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_command_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_command_integration_test COMMAND tcp_command_integration_test)

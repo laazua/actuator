@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -38,9 +39,13 @@ public:
     [[nodiscard]] Status run();
     [[nodiscard]] Status poll(int timeout_ms = -1);
 
+    // Thread-safe: enqueue task for poll-thread execution. Returns false when not accepting posts.
+    [[nodiscard]] bool post(std::function<void()> task);
+
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] uint16_t local_port() const noexcept;
     [[nodiscard]] size_t connection_count() const noexcept;
+    [[nodiscard]] Connection* find_connection(int fd);
 
 private:
     friend class Connection;
@@ -64,11 +69,13 @@ private:
     void dispatch_on_close(Connection& conn, std::string_view reason);
     void dispatch_on_error(Connection* conn, std::string_view stage, const std::error_code& ec);
 
-    [[nodiscard]] Connection* find_connection(int fd);
     [[nodiscard]] bool conn_unavailable_after_callback(int fd);
     void cleanup_pending_closes();
     void shutdown_internal();
     void drain_wakeup() noexcept;
+    void drain_posted_tasks() noexcept;
+    void stop_accepting_posts() noexcept;
+    void wakeup() noexcept;
     void log(actuator::log::LogLevel level, std::string_view message) const;
 
     TcpServerConfig config_;
@@ -87,6 +94,10 @@ private:
 
     std::unordered_map<int, Connection> connections_;
     std::vector<int> pending_close_fds_;
+
+    mutable std::mutex post_mu_;
+    bool accepting_posts_ = false;
+    std::vector<std::function<void()>> posted_tasks_;
 };
 
 }  // namespace actuator::net

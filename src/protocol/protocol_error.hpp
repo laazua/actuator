@@ -17,6 +17,9 @@ enum class ProtocolErrorCode : uint16_t {
     Forbidden = 1007,
     NotFound = 1008,
     Conflict = 1009,
+    Timeout = 1010,
+    ExecFailed = 1011,
+    Busy = 1012,
     InternalError = 1500,
 };
 
@@ -32,6 +35,9 @@ enum class ProtocolErrorCode : uint16_t {
         case ProtocolErrorCode::Forbidden: return "FORBIDDEN";
         case ProtocolErrorCode::NotFound: return "NOT_FOUND";
         case ProtocolErrorCode::Conflict: return "CONFLICT";
+        case ProtocolErrorCode::Timeout: return "TIMEOUT";
+        case ProtocolErrorCode::ExecFailed: return "EXEC_FAILED";
+        case ProtocolErrorCode::Busy: return "BUSY";
         case ProtocolErrorCode::InternalError: return "INTERNAL_ERROR";
     }
     return "INTERNAL_ERROR";
@@ -49,6 +55,9 @@ enum class ProtocolErrorCode : uint16_t {
         case ProtocolErrorCode::Forbidden: return "forbidden";
         case ProtocolErrorCode::NotFound: return "not found";
         case ProtocolErrorCode::Conflict: return "conflict";
+        case ProtocolErrorCode::Timeout: return "command execution timeout";
+        case ProtocolErrorCode::ExecFailed: return "command execution failed";
+        case ProtocolErrorCode::Busy: return "server busy";
         case ProtocolErrorCode::InternalError: return "internal error";
     }
     return "internal error";

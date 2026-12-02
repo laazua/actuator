@@ -244,6 +244,11 @@ Status TcpServer::start() {
     stop_requested_.store(false, std::memory_order_release);
     pending_close_fds_.clear();
     connections_.clear();
+    {
+        std::lock_guard<std::mutex> lk(post_mu_);
+        posted_tasks_.clear();
+        accepting_posts_ = false;
+    }
 
     const Status lst = init_listen_socket();
     if (!lst.ok()) {
@@ -260,6 +265,10 @@ Status TcpServer::start() {
         return ep;
     }
 
+    {
+        std::lock_guard<std::mutex> lk(post_mu_);
+        accepting_posts_ = true;
+    }
     running_ = true;
     log(actuator::log::LogLevel::Info,
         "event=listen bind=" + config_.bind_address + " local_port=" + std::to_string(local_port_) +
@@ -284,6 +293,63 @@ void TcpServer::drain_wakeup() noexcept {
             continue;
         }
         break;
+    }
+}
+
+void TcpServer::wakeup() noexcept {
+    if (!wakeup_fd_.valid()) {
+        return;
+    }
+    const uint64_t one = 1;
+    const ssize_t n = ::write(wakeup_fd_.get(), &one, sizeof(one));
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        log(actuator::log::LogLevel::Warn,
+            "event=error stage=wakeup_write ec=" + std::to_string(errno_ec().value()));
+    }
+}
+
+void TcpServer::stop_accepting_posts() noexcept {
+    std::lock_guard<std::mutex> lk(post_mu_);
+    accepting_posts_ = false;
+}
+
+bool TcpServer::post(std::function<void()> task) {
+    if (!task) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(post_mu_);
+        if (!accepting_posts_ || !running_ || stop_requested_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        try {
+            posted_tasks_.push_back(std::move(task));
+        } catch (...) {
+            return false;
+        }
+    }
+    wakeup();
+    return true;
+}
+
+void TcpServer::drain_posted_tasks() noexcept {
+    std::vector<std::function<void()>> tasks;
+    {
+        std::lock_guard<std::mutex> lk(post_mu_);
+        if (posted_tasks_.empty()) {
+            return;
+        }
+        tasks.swap(posted_tasks_);
+    }
+    for (auto& t : tasks) {
+        try {
+            t();
+        } catch (const std::exception&) {
+            log(actuator::log::LogLevel::Error,
+                "event=error stage=posted_task msg=exception");
+        } catch (...) {
+            log(actuator::log::LogLevel::Error, "event=error stage=posted_task msg=unknown");
+        }
     }
 }
 
@@ -636,29 +702,35 @@ void TcpServer::cleanup_pending_closes() {
 
 void TcpServer::shutdown_internal() {
     if (!running_ && !listen_fd_.valid() && !epoll_fd_.valid() && connections_.empty()) {
+        stop_accepting_posts();
+        running_ = false;
         return;
     }
 
-    // Stop accepting
+    // Phase 1: stop accepting new posts, drain already queued tasks.
+    stop_accepting_posts();
+    drain_posted_tasks();
+
+    // Phase 2: stop accepting new connections and close existing ones.
     if (listen_fd_.valid()) {
         del_epoll(listen_fd_.get());
         listen_fd_.reset();
     }
 
-    // Mark all connections closing
     for (auto& [fd, conn] : connections_) {
         if (!conn.closing()) {
             conn.mark_closing("server_stop");
-            if (std::find(pending_close_fds_.begin(), pending_close_fds_.end(), fd) == pending_close_fds_.end()) {
-                pending_close_fds_.push_back(fd);
-            }
-        } else if (std::find(pending_close_fds_.begin(), pending_close_fds_.end(), fd) == pending_close_fds_.end()) {
+        }
+        if (std::find(pending_close_fds_.begin(), pending_close_fds_.end(), fd) == pending_close_fds_.end()) {
             pending_close_fds_.push_back(fd);
         }
     }
 
     const size_t closed_connections = pending_close_fds_.size();
     cleanup_pending_closes();
+
+    // Phase 3: defensive drain of residual queued tasks (no new business posts accepted).
+    drain_posted_tasks();
 
     if (wakeup_fd_.valid()) {
         del_epoll(wakeup_fd_.get());
@@ -690,6 +762,7 @@ Status TcpServer::poll(int timeout_ms) {
     if (n < 0) {
         if (errno == EINTR) {
             cleanup_pending_closes();
+            drain_posted_tasks();
             if (stop_requested_.load(std::memory_order_acquire)) {
                 shutdown_internal();
             }
@@ -715,6 +788,7 @@ Status TcpServer::poll(int timeout_ms) {
     }
 
     cleanup_pending_closes();
+    drain_posted_tasks();
 
     if (stop_requested_.load(std::memory_order_acquire)) {
         shutdown_internal();
