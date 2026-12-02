@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace actuator::command {
 
@@ -20,6 +22,9 @@ struct CommandExecConfig {
     uint32_t term_grace_ms = 200;
     uint32_t kill_reap_ms = 2000;
     uint32_t drain_poll_slack_ms = 100;
+    // F-008
+    size_t max_idempotency_entries_per_conn = 32;  // [1,128], out of range => config validation reject
+    std::vector<std::string> allowed_commands;     // empty = allow all validated commands (compat)
 };
 
 }  // namespace actuator::command

@@ -4,9 +4,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cctype>
+#include <algorithm>
 #include <exception>
-#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,7 +52,8 @@ void Log(actuator::log::Logger* logger, actuator::log::LogLevel level, const std
 }
 
 [[nodiscard]] Response MakeErrorResp(std::string_view id, ProtocolErrorCode code,
-                                     std::string_view msg = {}, std::string_view field = {}) {
+                                     std::string_view msg = {}, std::string_view field = {},
+                                     std::string_view reason = {}) {
     Response resp;
     resp.v = actuator::protocol::kProtocolVersion;
     resp.id = std::string(id);
@@ -63,6 +64,9 @@ void Log(actuator::log::Logger* logger, actuator::log::LogLevel level, const std
     Json err = Json::object();
     if (!field.empty()) {
         err["field"] = std::string(field);
+    }
+    if (!reason.empty()) {
+        err["reason"] = std::string(reason);
     }
     resp.error = std::move(err);
     return resp;
@@ -107,7 +111,6 @@ void Log(actuator::log::Logger* logger, actuator::log::LogLevel level, const std
         resp.error = std::nullopt;
         return resp;
     }
-    // infra/internal failures as protocol error
     Response resp;
     resp.v = actuator::protocol::kProtocolVersion;
     resp.id = r.request_id;
@@ -115,9 +118,19 @@ void Log(actuator::log::Logger* logger, actuator::log::LogLevel level, const std
     resp.code = r.code;
     resp.msg = std::string(actuator::protocol::ErrorCodeMessage(r.code));
     resp.data = Json::object();
-    Json err = ResultMetaJson(r);
-    resp.error = std::move(err);
+    resp.error = ResultMetaJson(r);
     return resp;
+}
+
+[[nodiscard]] Response ResponseWithRequestId(Response resp, std::string_view request_id) {
+    resp.id = std::string(request_id);
+    return resp;
+}
+
+[[nodiscard]] bool CommandAllowed(const CommandExecConfig& cfg, const std::string& command) {
+    if (cfg.allowed_commands.empty()) return true;
+    return std::find(cfg.allowed_commands.begin(), cfg.allowed_commands.end(), command) !=
+           cfg.allowed_commands.end();
 }
 
 }  // namespace
@@ -127,14 +140,20 @@ CommandDispatcher::CommandDispatcher(actuator::net::TcpServer& server,
                                      const actuator::protocol::ProtocolCodec& codec,
                                      CommandExecConfig cfg,
                                      actuator::log::Logger* logger)
-    : server_(server), executor_(executor), codec_(codec), cfg_(cfg), logger_(logger) {}
+    : server_(server), executor_(executor), codec_(codec), cfg_(std::move(cfg)), logger_(logger) {
+    if (const auto err = ValidateCommandExecConfig(cfg_); err.has_value()) {
+        // fail-fast: config invalid; keep dispatcher unusable by forcing restrictive state? 
+        // Throwing is acceptable during construction; alternatively clamp? Design says reject, no clamp.
+        throw std::invalid_argument("invalid CommandExecConfig: " + err->field);
+    }
+}
 
 CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Request& req,
                                                   uint64_t conn_id,
-                                                  int conn_fd) {
+                                                  int conn_fd,
+                                                  std::shared_ptr<ConnectionCommandState> cmd_state) {
     CommandDispatchResult out;
     if (req.type != "command.exec") {
-        out.has_immediate = false;
         return out;
     }
 
@@ -299,9 +318,96 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
         idempotency_key = std::move(key);
     }
 
+    // F-008 policy check (after payload validation, before dedup/execution)
+    if (!CommandAllowed(cfg_, command)) {
+        Log(logger_, actuator::log::LogLevel::Warn,
+            "event=command_exec_policy_reject conn_id=" + std::to_string(conn_id) +
+                " request_id=" + SafeId(req_id) + " code=FORBIDDEN reason=command_not_allowed " +
+                "idempotency_key_present=" + (idempotency_key_present ? "true" : "false"));
+        out.has_immediate = true;
+        out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Forbidden, "forbidden",
+                                               "payload.command", "command_not_allowed");
+        return out;
+    }
+
+    // F-008 dedup lookup (poll-thread only)
+    CommandFingerprint fp{};
+    bool dedup_enabled = idempotency_key_present && cmd_state != nullptr;
+    if (dedup_enabled) {
+        fp = ComputeCommandFingerprint(command, args, timeout_ms);
+        auto it = cmd_state->entries.find(*idempotency_key);
+        if (it != cmd_state->entries.end() && it->second) {
+            const auto& entry = *it->second;
+            if (entry.state == CommandIdempotencyState::Completed) {
+                if (FingerprintEqual(entry.fingerprint, fp)) {
+                    TouchCompletedLru(*cmd_state, *idempotency_key);
+                    Log(logger_, actuator::log::LogLevel::Info,
+                        "event=command_exec_dedup_hit conn_id=" + std::to_string(conn_id) +
+                            " request_id=" + SafeId(req_id) +
+                            " code=" + std::string(actuator::protocol::ErrorCodeString(entry.completed_result.code)) +
+                            " idempotency_key_present=true");
+                    out.has_immediate = true;
+                    out.immediate_response = ResponseWithRequestId(ResultToResponse(entry.completed_result), req_id);
+                    return out;
+                }
+                Log(logger_, actuator::log::LogLevel::Warn,
+                    "event=command_exec_conflict conn_id=" + std::to_string(conn_id) +
+                        " request_id=" + SafeId(req_id) +
+                        " code=CONFLICT reason=idempotency_conflict idempotency_key_present=true");
+                out.has_immediate = true;
+                out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Conflict, "conflict", {},
+                                                       "idempotency_conflict");
+                return out;
+            }
+            if (entry.state == CommandIdempotencyState::InFlight) {
+                if (FingerprintEqual(entry.fingerprint, fp)) {
+                    Log(logger_, actuator::log::LogLevel::Warn,
+                        "event=command_exec_inflight conn_id=" + std::to_string(conn_id) +
+                            " request_id=" + SafeId(req_id) +
+                            " code=BUSY reason=idempotency_inflight idempotency_key_present=true");
+                    out.has_immediate = true;
+                    out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Busy, "server busy", {},
+                                                           "idempotency_inflight");
+                    return out;
+                }
+                Log(logger_, actuator::log::LogLevel::Warn,
+                    "event=command_exec_conflict conn_id=" + std::to_string(conn_id) +
+                        " request_id=" + SafeId(req_id) +
+                        " code=CONFLICT reason=idempotency_conflict idempotency_key_present=true");
+                out.has_immediate = true;
+                out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Conflict, "conflict", {},
+                                                       "idempotency_conflict");
+                return out;
+            }
+        }
+
+        // miss: ensure capacity for one new InFlight
+        const size_t max_entries = cfg_.max_idempotency_entries_per_conn;
+        if (cmd_state->entries.size() >= max_entries) {
+            TrimCompletedLru(*cmd_state, max_entries > 0 ? max_entries - 1 : 0);
+        }
+        if (cmd_state->entries.size() >= max_entries) {
+            Log(logger_, actuator::log::LogLevel::Warn,
+                "event=command_exec_dedup_reject conn_id=" + std::to_string(conn_id) +
+                    " request_id=" + SafeId(req_id) +
+                    " code=BUSY reason=idempotency_cache_full idempotency_key_present=true");
+            out.has_immediate = true;
+            out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Busy, "server busy", {},
+                                                   "idempotency_cache_full");
+            return out;
+        }
+
+        auto entry = std::make_shared<CommandIdempotencyEntry>();
+        entry->key = *idempotency_key;
+        entry->fingerprint = fp;
+        entry->state = CommandIdempotencyState::InFlight;
+        cmd_state->entries.emplace(*idempotency_key, entry);
+        ++cmd_state->inflight_count;
+    }
+
     CommandRequest creq;
     creq.command = command;
-    creq.args = std::move(args);
+    creq.args = args;
     creq.timeout_ms = timeout_ms;
     creq.idempotency_key = idempotency_key;
     creq.request_id = req_id;
@@ -315,68 +421,91 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
             " idempotency_key_present=" + (idempotency_key_present ? "true" : "false"));
 
     const std::string safe_cmd = SafeCommand(command);
-    const auto submitted = executor_.submit(std::move(creq), [this, conn_fd, safe_cmd](CommandResult result) {
-        if (result.timed_out) {
-            Log(logger_, actuator::log::LogLevel::Warn,
-                "event=command_exec_timeout conn_id=" + std::to_string(result.conn_id) +
-                    " request_id=" + SafeId(result.request_id) + " command=" + safe_cmd +
-                    " duration_ms=" + std::to_string(result.duration_ms));
-        }
-        Log(logger_, actuator::log::LogLevel::Info,
-            "event=command_exec_done conn_id=" + std::to_string(result.conn_id) +
-                " request_id=" + SafeId(result.request_id) + " command=" + safe_cmd +
-                " exit_code=" + std::to_string(result.exit_code) +
-                " timed_out=" + (result.timed_out ? "true" : "false") +
-                " truncated=" + (result.truncated ? "true" : "false") +
-                " duration_ms=" + std::to_string(result.duration_ms) +
-                " code=" + std::string(actuator::protocol::ErrorCodeString(result.code)));
+    const std::string dedup_key = idempotency_key_present ? *idempotency_key : std::string{};
+    const CommandFingerprint dedup_fp = fp;
+    const size_t max_entries = cfg_.max_idempotency_entries_per_conn;
 
-        Response resp = ResultToResponse(result);
-        const std::string req_id_str = result.request_id;
-        const uint64_t cid = result.conn_id;
-        const ProtocolErrorCode code = resp.code;
-        const bool posted = server_.post([this, conn_fd, resp = std::move(resp), req_id_str, cid, code]() mutable {
-            auto* conn = server_.find_connection(conn_fd);
-            if (conn == nullptr || conn->closed()) {
-                Log(logger_, actuator::log::LogLevel::Debug,
-                    "event=command_exec_drop conn_id=" + std::to_string(cid) +
-                        " request_id=" + SafeId(req_id_str) + " reason=conn_gone code=" +
-                        std::string(actuator::protocol::ErrorCodeString(code)));
-                return;
+    const auto submitted = executor_.submit(
+        std::move(creq),
+        [this, conn_fd, safe_cmd, cmd_state, dedup_key, dedup_fp, max_entries](CommandResult result) {
+            if (result.timed_out) {
+                Log(logger_, actuator::log::LogLevel::Warn,
+                    "event=command_exec_timeout conn_id=" + std::to_string(result.conn_id) +
+                        " request_id=" + SafeId(result.request_id) + " command=" + safe_cmd +
+                        " duration_ms=" + std::to_string(result.duration_ms));
             }
-            auto bytes = codec_.serialize_response(resp);
-            if (!bytes.ok() || !bytes.value.has_value()) {
-                Log(logger_, actuator::log::LogLevel::Error,
-                    "event=command_exec_error conn_id=" + std::to_string(cid) +
-                        " request_id=" + SafeId(req_id_str) + " stage=serialize code=INTERNAL_ERROR");
-                auto fallback = codec_.encode_error_response(req_id_str, ProtocolErrorCode::InternalError);
-                actuator::protocol::FrameEncoder enc;
-                auto [st, frame] = enc.encode(std::span<const std::byte>(fallback.data(), fallback.size()));
-                if (st.ok()) {
+            Log(logger_, actuator::log::LogLevel::Info,
+                "event=command_exec_done conn_id=" + std::to_string(result.conn_id) +
+                    " request_id=" + SafeId(result.request_id) + " command=" + safe_cmd +
+                    " exit_code=" + std::to_string(result.exit_code) +
+                    " timed_out=" + (result.timed_out ? "true" : "false") +
+                    " truncated=" + (result.truncated ? "true" : "false") +
+                    " duration_ms=" + std::to_string(result.duration_ms) +
+                    " code=" + std::string(actuator::protocol::ErrorCodeString(result.code)));
+
+            const std::string req_id_str = result.request_id;
+            const uint64_t cid = result.conn_id;
+            const ProtocolErrorCode code = result.code;
+            const bool posted = server_.post(
+                [this, conn_fd, cmd_state, dedup_key, dedup_fp, max_entries, result = std::move(result),
+                 req_id_str, cid, code]() mutable {
+                    // Poll-thread only: converge idempotency state before send/discard.
+                    if (cmd_state && !dedup_key.empty()) {
+                        CompleteEntry(*cmd_state, dedup_key, dedup_fp, result, max_entries);
+                    }
+
+                    auto* conn = server_.find_connection(conn_fd);
+                    if (conn == nullptr || conn->closed()) {
+                        Log(logger_, actuator::log::LogLevel::Debug,
+                            "event=command_exec_drop conn_id=" + std::to_string(cid) +
+                                " request_id=" + SafeId(req_id_str) + " reason=conn_gone code=" +
+                                std::string(actuator::protocol::ErrorCodeString(code)));
+                        return;
+                    }
+                    Response resp = ResultToResponse(result);
+                    auto bytes = codec_.serialize_response(resp);
+                    if (!bytes.ok() || !bytes.value.has_value()) {
+                        Log(logger_, actuator::log::LogLevel::Error,
+                            "event=command_exec_error conn_id=" + std::to_string(cid) +
+                                " request_id=" + SafeId(req_id_str) + " stage=serialize code=INTERNAL_ERROR");
+                        auto fallback = codec_.encode_error_response(req_id_str, ProtocolErrorCode::InternalError);
+                        actuator::protocol::FrameEncoder enc;
+                        auto [st, frame] = enc.encode(std::span<const std::byte>(fallback.data(), fallback.size()));
+                        if (st.ok()) {
+                            (void)conn->send(std::span<const std::byte>(frame.data(), frame.size()));
+                        }
+                        return;
+                    }
+                    actuator::protocol::FrameEncoder enc;
+                    auto [st, frame] =
+                        enc.encode(std::span<const std::byte>(bytes.value->data(), bytes.value->size()));
+                    if (!st.ok()) {
+                        Log(logger_, actuator::log::LogLevel::Error,
+                            "event=command_exec_error conn_id=" + std::to_string(cid) +
+                                " request_id=" + SafeId(req_id_str) + " stage=encode code=INTERNAL_ERROR");
+                        return;
+                    }
                     (void)conn->send(std::span<const std::byte>(frame.data(), frame.size()));
-                }
-                return;
+                });
+
+            if (!posted) {
+                Log(logger_, actuator::log::LogLevel::Warn,
+                    "event=command_exec_drop conn_id=" + std::to_string(result.conn_id) +
+                        " request_id=" + SafeId(result.request_id) + " reason=post_rejected code=" +
+                        std::string(actuator::protocol::ErrorCodeString(code)));
+                // F-008: no state mutation on worker thread; InFlight retained until connection close.
             }
-            actuator::protocol::FrameEncoder enc;
-            auto [st, frame] = enc.encode(std::span<const std::byte>(bytes.value->data(), bytes.value->size()));
-            if (!st.ok()) {
-                Log(logger_, actuator::log::LogLevel::Error,
-                    "event=command_exec_error conn_id=" + std::to_string(cid) +
-                        " request_id=" + SafeId(req_id_str) + " stage=encode code=INTERNAL_ERROR");
-                return;
-            }
-            (void)conn->send(std::span<const std::byte>(frame.data(), frame.size()));
         });
 
-        if (!posted) {
-            Log(logger_, actuator::log::LogLevel::Warn,
-                "event=command_exec_drop conn_id=" + std::to_string(result.conn_id) +
-                    " request_id=" + SafeId(result.request_id) + " reason=post_rejected code=" +
-                    std::string(actuator::protocol::ErrorCodeString(code)));
-        }
-    });
-
     if (!submitted) {
+        if (dedup_enabled && cmd_state) {
+            auto it = cmd_state->entries.find(*idempotency_key);
+            if (it != cmd_state->entries.end() && it->second &&
+                it->second->state == CommandIdempotencyState::InFlight &&
+                FingerprintEqual(it->second->fingerprint, fp)) {
+                RemoveEntry(*cmd_state, *idempotency_key);
+            }
+        }
         Log(logger_, actuator::log::LogLevel::Warn,
             "event=command_exec_busy conn_id=" + std::to_string(conn_id) +
                 " request_id=" + SafeId(req_id));

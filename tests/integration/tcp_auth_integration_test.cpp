@@ -3,6 +3,7 @@
 #include "auth/authenticator.hpp"
 #include "command/command_dispatcher.hpp"
 #include "command/command_executor.hpp"
+#include "command/command_idempotency.hpp"
 #include "net/tcp_server.hpp"
 #include "protocol/frame_codec.hpp"
 #include "protocol/protocol_codec.hpp"
@@ -220,7 +221,10 @@ actuator::net::Callbacks make_auth_callbacks(const std::string& user, const std:
                 if (gr.handled) {
                     resp = std::move(gr.response);
                 } else if (req.value->type == "command.exec" && dctx && dctx->disp != nullptr) {
-                    auto dr = dctx->disp->Dispatch(*req.value, conn.id(), conn.fd());
+                    if (!state.commands) {
+                        state.commands = std::make_shared<actuator::command::ConnectionCommandState>();
+                    }
+                    auto dr = dctx->disp->Dispatch(*req.value, conn.id(), conn.fd(), state.commands);
                     if (dr.async_started) {
                         send_resp = false;
                     } else if (dr.has_immediate) {

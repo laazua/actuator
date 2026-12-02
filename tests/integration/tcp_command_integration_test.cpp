@@ -3,6 +3,7 @@
 #include "auth/authenticator.hpp"
 #include "command/command_dispatcher.hpp"
 #include "command/command_executor.hpp"
+#include "command/command_idempotency.hpp"
 #include "net/tcp_server.hpp"
 #include "protocol/frame_codec.hpp"
 #include "protocol/protocol_codec.hpp"
@@ -189,7 +190,10 @@ actuator::net::Callbacks make_callbacks(std::shared_ptr<DispatchContext> dctx) {
                 if (gr.handled) {
                     resp = std::move(gr.response);
                 } else if (req.value->type == "command.exec" && dctx && dctx->disp) {
-                    auto dr = dctx->disp->Dispatch(*req.value, conn.id(), conn.fd());
+                    if (!state.commands) {
+                        state.commands = std::make_shared<actuator::command::ConnectionCommandState>();
+                    }
+                    auto dr = dctx->disp->Dispatch(*req.value, conn.id(), conn.fd(), state.commands);
                     if (dr.async_started) send_resp = false;
                     else if (dr.has_immediate) resp = std::move(dr.immediate_response);
                     else resp = codec.make_ok(req.value->id, nlohmann::json::object());
@@ -369,11 +373,10 @@ void test_command_exec_not_found_fixed_response() {
     ts.stop();
 }
 
-void test_command_exec_idempotency_key_echoed_and_not_deduped() {
+void test_command_exec_idempotency_key_dedup_same_request() {
     TestServer ts;
     int fd = connect_to(ts.port());
     login(fd);
-    std::string key = "idem-1";
     std::string tmp = "/tmp/opencode/cmd_idem_" + std::to_string(::getpid()) + "_" + std::to_string(::time(nullptr)) + ".txt";
     std::filesystem::remove(tmp);
     std::string req1 = std::string(R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/sh","args":["-c","echo x >> )") + tmp + R"("],"idempotency_key":"idem-1"}})";
@@ -381,13 +384,19 @@ void test_command_exec_idempotency_key_echoed_and_not_deduped() {
     DecodedResponse r1, r2;
     send_request_and_get_response(fd, req1, r1, 8000);
     send_request_and_get_response(fd, req2, r2, 8000);
-    assert(r1.ok && r1.data.value("idempotency_key", std::string{}) == "idem-1");
-    assert(r2.ok && r2.data.value("idempotency_key", std::string{}) == "idem-1");
+    assert(r1.ok && r1.code == "OK");
+    assert(r2.ok && r2.code == "OK");
+    assert(r2.id == "c2"); // replay uses current request id
+    assert(r1.data.value("idempotency_key", std::string{}) == "idem-1");
+    assert(r2.data.value("idempotency_key", std::string{}) == "idem-1");
+    assert(r1.data.value("exit_code", -1) == r2.data.value("exit_code", -2));
+    assert(r1.data.value("stdout", std::string{"a"}) == r2.data.value("stdout", std::string{"b"}));
+    assert(r1.data.value("timed_out", true) == r2.data.value("timed_out", false));
     std::ifstream in(tmp);
     std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     int lines = 0;
     for (char c : content) if (c == '\n') ++lines;
-    assert(lines == 2); // not deduped
+    assert(lines == 1); // F-008: deduped, no second execution
     std::filesystem::remove(tmp);
     ::close(fd);
     ts.stop();
@@ -397,12 +406,97 @@ void test_command_exec_no_idempotency_key() {
     TestServer ts;
     int fd = connect_to(ts.port());
     login(fd);
+    std::string tmp = "/tmp/opencode/cmd_nokey_" + std::to_string(::getpid()) + "_" + std::to_string(::time(nullptr)) + ".txt";
+    std::filesystem::remove(tmp);
+    std::string req = std::string(R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/sh","args":["-c","echo x >> )") + tmp + R"("]}})";
+    std::string req2 = std::string(R"({"v":1,"id":"c2","type":"command.exec","payload":{"command":"/bin/sh","args":["-c","echo x >> )") + tmp + R"("]}})";
+    DecodedResponse r1, r2;
+    send_request_and_get_response(fd, req, r1, 8000);
+    send_request_and_get_response(fd, req2, r2, 8000);
+    assert(r1.ok);
+    assert(r2.ok);
+    assert(r1.data.contains("idempotency_key") && r1.data["idempotency_key"].is_null());
+    std::ifstream in(tmp);
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    int lines = 0;
+    for (char c : content) if (c == '\n') ++lines;
+    assert(lines == 2); // no key => no dedup
+    std::filesystem::remove(tmp);
+    ::close(fd);
+    ts.stop();
+}
+
+void test_command_exec_idempotency_conflict_different_request() {
+    TestServer ts;
+    int fd = connect_to(ts.port());
+    login(fd);
+    DecodedResponse r1, r2;
+    send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/echo","args":["a"],"idempotency_key":"k1"}})", r1);
+    send_request_and_get_response(fd, R"({"v":1,"id":"c2","type":"command.exec","payload":{"command":"/bin/echo","args":["b"],"idempotency_key":"k1"}})", r2);
+    assert(r1.ok && r1.code == "OK");
+    assert(!r2.ok);
+    assert(r2.code == "CONFLICT");
+    assert(r2.has_error);
+    assert(r2.error.value("reason", std::string{}) == "idempotency_conflict");
+    ::close(fd);
+    ts.stop();
+}
+
+void test_command_exec_idempotency_inflight_returns_busy() {
+    TestServer ts;
+    int fd = connect_to(ts.port());
+    login(fd);
+    send_frame(fd, R"({"v":1,"id":"slow","type":"command.exec","payload":{"command":"/bin/sleep","args":["1"],"timeout_ms":5000,"idempotency_key":"k2"}})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    DecodedResponse r2;
+    send_request_and_get_response(fd, R"({"v":1,"id":"c2","type":"command.exec","payload":{"command":"/bin/sleep","args":["1"],"timeout_ms":5000,"idempotency_key":"k2"}})", r2, 3000);
+    assert(!r2.ok);
+    assert(r2.code == "BUSY");
+    assert(r2.has_error);
+    assert(r2.error.value("reason", std::string{}) == "idempotency_inflight");
+    DecodedResponse slow;
+    recv_one_response(fd, slow, 8000);
+    assert(slow.id == "slow");
+    ::close(fd);
+    ts.stop();
+}
+
+void test_command_exec_policy_reject_forbidden() {
+    actuator::command::CommandExecConfig ecfg;
+    ecfg.allowed_commands = {"/bin/echo"};
+    TestServer ts(ecfg);
+    int fd = connect_to(ts.port());
+    login(fd);
     DecodedResponse r;
     send_request_and_get_response(fd, R"({"v":1,"id":"c1","type":"command.exec","payload":{"command":"/bin/true"}})", r);
-    assert(r.ok);
-    assert(r.data.contains("idempotency_key"));
-    assert(r.data["idempotency_key"].is_null());
+    assert(!r.ok);
+    assert(r.code == "FORBIDDEN");
+    assert(r.has_error);
+    assert(r.error.value("reason", std::string{}) == "command_not_allowed");
     ::close(fd);
+    ts.stop();
+}
+
+void test_command_exec_completion_post_false_converges() {
+    TestServer ts;
+    int fd = connect_to(ts.port());
+    login(fd);
+
+    ts.server->set_fail_post_for_test(true);
+    send_frame(fd, R"({"v":1,"id":"pf1","type":"command.exec","payload":{"command":"/bin/true","idempotency_key":"kpf"}})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let worker finish and post fail
+
+    // While connection alive and post failing, in-flight remains conservatively.
+    ts.server->set_fail_post_for_test(false);
+    DecodedResponse r2;
+    send_request_and_get_response(fd, R"({"v":1,"id":"pf2","type":"command.exec","payload":{"command":"/bin/true","idempotency_key":"kpf"}})", r2, 3000);
+    assert(!r2.ok);
+    // post-false kept InFlight: same key same fp -> BUSY inflight (conservative contract)
+    assert(r2.code == "BUSY");
+    assert(r2.has_error);
+    assert(r2.error.value("reason", std::string{}) == "idempotency_inflight");
+
+    ::close(fd); // connection close releases state
     ts.stop();
 }
 
@@ -466,8 +560,12 @@ int main() {
     test_command_exec_output_truncated();
     test_command_exec_nonzero_exit();
     test_command_exec_not_found_fixed_response();
-    test_command_exec_idempotency_key_echoed_and_not_deduped();
+    test_command_exec_idempotency_key_dedup_same_request();
     test_command_exec_no_idempotency_key();
+    test_command_exec_idempotency_conflict_different_request();
+    test_command_exec_idempotency_inflight_returns_busy();
+    test_command_exec_policy_reject_forbidden();
+    test_command_exec_completion_post_false_converges();
     test_command_exec_does_not_block_other_connections();
     test_disconnect_during_execution_no_crash();
     test_server_stop_during_execution_no_crash();

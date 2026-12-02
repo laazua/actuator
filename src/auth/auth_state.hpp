@@ -7,6 +7,9 @@
 namespace actuator::upload {
 struct ConnectionUploadState;
 }
+namespace actuator::command {
+struct ConnectionCommandState;
+}
 
 namespace actuator::auth {
 
@@ -18,6 +21,7 @@ struct ConnectionProtocolState {
     std::shared_ptr<protocol::FrameDecoder> decoder;
     ConnectionAuthState auth;
     std::shared_ptr<actuator::upload::ConnectionUploadState> uploads;
+    std::shared_ptr<actuator::command::ConnectionCommandState> commands;
 };
 
 }  // namespace actuator::auth

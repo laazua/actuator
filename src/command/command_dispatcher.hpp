@@ -1,11 +1,13 @@
 #pragma once
 
 #include "command/command_executor.hpp"
+#include "command/command_idempotency.hpp"
 #include "net/logger.hpp"
 #include "net/tcp_server.hpp"
 #include "protocol/protocol_codec.hpp"
 
 #include <cstdint>
+#include <memory>
 
 namespace actuator::command {
 
@@ -25,7 +27,8 @@ public:
 
     [[nodiscard]] CommandDispatchResult Dispatch(const actuator::protocol::Request& req,
                                                  uint64_t conn_id,
-                                                 int conn_fd);
+                                                 int conn_fd,
+                                                 std::shared_ptr<ConnectionCommandState> cmd_state = nullptr);
 
 private:
     actuator::net::TcpServer& server_;
