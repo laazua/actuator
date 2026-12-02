@@ -27,6 +27,10 @@
 | O-002 | F-007 | 启动时清理 upload_root 下陈旧 `.actupload_*.tmp` 临时文件 | todo | Planner->Generator |  | F-007 §12 已记录“启动清理陈旧 tmp 非本期必须”；实现需限定 upload_root 同目录命名模式、best-effort、不中断启动，补单测。 |
 | O-003 | F-005 | 认证失败连接级限流/失败计数，缓解暴力猜测 | todo | Planner->Generator |  | F-005 §10 风险“无 TLS/暴力猜测”已记录；范围控制为连接级计数+阈值关闭/拒绝+日志，不做账户锁定/分布式限流。 |
 | O-004 | F-008 | 抽取 SHA-256 到 `src/common`（或等价公共模块），消除 command 对 upload 的私有实现依赖 | todo | Planner->Generator |  | F-008 §12 记录 command->upload PRIVATE 依赖耦合；纯重构，行为不变，全量回归。 |
+| O-005 | F-005 | 为认证链路增加 TLS/传输加密支持，避免凭据明文窃听 | todo | Planner->Generator |  | F-005 §10 已知风险；高价值大范围，需独立设计：证书/密钥配置、握手、明文兼容或独立端口策略、错误处理与测试。 |
+| O-006 | F-008 | 收敛 command.exec post-false 后 InFlight 保守残留语义 | todo | Planner->Generator |  | F-008 §12 已知风险；需重设计跨线程状态契约，保证 post-false/conn-gone/close 下 InFlight 确定收敛且无UAF/死锁，并补可控测试。 |
+| O-007 | F-009 | 降低 StderrLogger 同步写阻塞对调用线程影响 | todo | Planner->Generator |  | F-009 §11/§13 已知取舍；低开销方案需评估有界异步队列/可选后端/降级策略；保持 Logger 接口兼容、脱敏与审计契约，不引入无界内存。 |
+| O-008 | F-003,F-004 | 处理 JSON 分配开销与协议 Status 重复等低优先级技术债 | todo | Planner->Generator |  | F-004 §13/F-003 §12；仅在有证据时优化 nlohmann/json 热点或替换策略；Status 重复仅在三处以上/维护收益明确时抽 common；避免大重构。 |
 
 ## 状态说明
 - `todo`: 已登记未开始
