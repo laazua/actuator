@@ -87,3 +87,21 @@ set_target_properties(tcp_protocol_integration_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )
 add_test(NAME tcp_protocol_integration_test COMMAND tcp_protocol_integration_test)
+
+add_executable(auth_test
+  unit/auth_test.cpp
+)
+target_link_libraries(auth_test PRIVATE actuator_auth actuator_protocol)
+set_target_properties(auth_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME auth_test COMMAND auth_test)
+
+add_executable(tcp_auth_integration_test
+  integration/tcp_auth_integration_test.cpp
+)
+target_link_libraries(tcp_auth_integration_test PRIVATE actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_auth_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_auth_integration_test COMMAND tcp_auth_integration_test)

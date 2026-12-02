@@ -579,6 +579,7 @@ void test_register_type_and_known_type() {
     assert(codec.is_known_type("command.exec"));
     assert(codec.is_known_type("file.upload"));
     assert(codec.is_known_type("ping"));
+    assert(codec.is_known_type("auth.login"));
     assert(!codec.is_known_type("custom.action"));
     codec.register_type("custom.action");
     assert(codec.is_known_type("custom.action"));

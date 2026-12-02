@@ -15,7 +15,7 @@ class ProtocolCodec {
 public:
     explicit ProtocolCodec(ProtocolLimits limits = {});
 
-    // Extends known type set. Default includes "command.exec", "file.upload", "ping" (test/placeholder).
+    // Extends known type set. Default includes "command.exec", "file.upload", "ping" (test/placeholder), "auth.login".
     // Not thread-safe with parse_request/is_known_type; use only during initialization or when read-only.
     void register_type(std::string type);
     [[nodiscard]] bool is_known_type(std::string_view type) const;

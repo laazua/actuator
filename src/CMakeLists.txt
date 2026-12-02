@@ -15,6 +15,15 @@ target_include_directories(actuator_protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_protocol PUBLIC cxx_std_20)
 target_link_libraries(actuator_protocol PUBLIC actuator_json)
 
+add_library(actuator_auth
+  auth/authenticator.cpp
+  auth/auth_gate.cpp
+)
+
+target_include_directories(actuator_auth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_auth PUBLIC cxx_std_20)
+target_link_libraries(actuator_auth PUBLIC actuator_protocol)
+
 add_executable(actuator
   main.cpp
 )

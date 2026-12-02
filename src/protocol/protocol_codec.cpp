@@ -203,7 +203,8 @@ private:
 ProtocolCodec::ProtocolCodec(ProtocolLimits limits) : limits_(limits) {
     known_types_.insert("command.exec");
     known_types_.insert("file.upload");
-    known_types_.insert("ping");  // test/placeholder; not a production business type
+    known_types_.insert("ping");        // test/placeholder; not a production business type
+    known_types_.insert("auth.login");  // F-005: authentication request
 }
 
 void ProtocolCodec::register_type(std::string type) {
