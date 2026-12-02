@@ -22,9 +22,55 @@ ctest --test-dir target/build -L regression --output-on-failure
 
 # 一键回归（CMake target，含依赖构建+日志目录创建+回归执行）
 cmake --build target/build --target regression
-
-# 运行可执行文件
-./target/build/bin/actuator
 ```
 
 > 测试可执行产物输出到 `target/build/test/`。全量与回归均通过 `ctest --test-dir target/build --output-on-failure` / `-L regression` 运行。`regression` CMake target 会创建 `target/regression/` 并输出回归日志 `target/regression/ctest-regression.log`；CTest 默认日志位于 `target/build/Testing/Temporary/LastTest.log`。
+
+## 运行服务（actuator）
+
+`actuator` 启动 TCP 服务：长度前缀协议 + JSON 命令/通信格式，客户端交互需安全认证；日志输出到 **stderr**，不包含凭据、payload 或其他敏感信息。**无参数运行 `./target/build/bin/actuator` 会因缺少必需配置而 fail-fast（输出非敏感错误，退出码非 0，不启动监听）。**
+
+```bash
+# 凭据推荐用环境变量，避免命令行参数泄露（CLI 参数对 ps/历史可见）
+export ACTUATOR_AUTH_CREDENTIAL='s3cret'
+
+mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
+
+./target/build/bin/actuator \
+  --listen-host 127.0.0.1 \
+  --port 9090 \
+  --auth-user admin \
+  --upload-root ./target/upload_root
+```
+
+### 必需参数
+
+以下参数必须通过 CLI 或对应环境变量提供，否则启动 **fail-fast**（stderr 输出 `actuator: invalid config: <field>: <message>`，非敏感，不回显凭据，不启动服务）：
+
+| CLI | 环境变量 | 说明 |
+|-----|----------|------|
+| `--listen-host <host>` | `ACTUATOR_LISTEN_HOST` | 监听地址；代码默认 `127.0.0.1`，仍建议显式传入 |
+| `--port <port>` | `ACTUATOR_PORT` | 监听端口，整数 0-65535（0 由系统分配，从 `event=listen ... local_port=` 日志获取实际端口） |
+| `--auth-user <user>` | `ACTUATOR_AUTH_USER` | 认证用户名，非空 |
+| `--auth-credential <secret>` | `ACTUATOR_AUTH_CREDENTIAL` | 认证凭据，非空；**推荐用环境变量**，避免 CLI 泄露；不写入日志/错误 |
+| `--upload-root <dir>` | `ACTUATOR_UPLOAD_ROOT` | 文件上传根目录，必须已存在且为目录 |
+
+### 可选参数
+
+| CLI | 环境变量 | 默认 | 说明 |
+|-----|----------|------|------|
+| `--command-allow <csv>` | `ACTUATOR_COMMAND_ALLOW` | 空（沿用命令层校验语义） | 允许执行的命令 allowlist，可重复/逗号分隔；空元素拒绝；CLI 优先于 env |
+| `--command-timeout-ms <ms>` | `ACTUATOR_COMMAND_TIMEOUT_MS` | `30000` | 命令超时，1-300000 毫秒 |
+| `--max-connections <n>` | `ACTUATOR_MAX_CONNECTIONS` | `1024` | 最大连接数，>0 |
+| `--help` / `-h` | — | — | 打印用法并成功退出，不启动服务 |
+
+### CLI 与环境变量（`ACTUATOR_*`）规则
+
+- 支持 `--key value` 与 `--key=value`；未知参数 fail-fast，只报参数名不回显可能含密的值。
+- **CLI 优先于环境变量**；未提供 CLI 时取 env；仍缺必需项则 fail-fast。
+- 凭据用环境变量 `ACTUATOR_AUTH_CREDENTIAL` 传递，避免 CLI `--auth-credential` 泄露（ps/history/审计）；日志与错误绝不回显凭据值。
+- 无效配置（未知参数、端口非数字/越界、必需项缺失、`upload-root` 不存在/非目录、命令超时越界等）→ **fail-fast**，非敏感错误输出到 stderr，不启动任何线程/监听。
+
+### 优雅退出
+
+主线程屏蔽 `SIGINT`/`SIGTERM`，由独立 `sigwait` 线程处理：收到 `SIGINT`（Ctrl-C）或 `SIGTERM` 后 `server.stop()`，完成 `server.stop()` → `server.run()` 返回 → 信号线程退出/join → 命令/上传执行器 `stop()`/join → 清空内部分发指针，进程退出码 0（运行期错误非 0）。

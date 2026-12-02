@@ -220,6 +220,26 @@ set_target_properties(connection_handler_unit_test PROPERTIES
 )
 add_test(NAME connection_handler_unit_test COMMAND connection_handler_unit_test)
 
+add_executable(app_config_unit_test
+  unit/app_config_test.cpp
+)
+target_link_libraries(app_config_unit_test PRIVATE actuator_app)
+set_target_properties(app_config_unit_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME app_config_unit_test COMMAND app_config_unit_test)
+
+add_executable(app_smoke_integration_test
+  integration/app_smoke_integration_test.cpp
+)
+target_link_libraries(app_smoke_integration_test PRIVATE
+  actuator_app actuator_dispatch actuator_log actuator_command actuator_upload
+  actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(app_smoke_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME app_smoke_integration_test COMMAND app_smoke_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
 # F-010: regression suite labels (all existing + core e2e)
 set_tests_properties(
   smoke_test
@@ -248,6 +268,8 @@ set_tests_properties(
   log_redaction_test
   tcp_audit_log_integration_test
   connection_handler_unit_test
+  app_config_unit_test
+  app_smoke_integration_test
   PROPERTIES LABELS "regression"
 )
 
@@ -279,6 +301,8 @@ add_custom_target(regression
     log_redaction_test
     tcp_audit_log_integration_test
     connection_handler_unit_test
+    app_config_unit_test
+    app_smoke_integration_test
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/../regression
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L regression --output-on-failure --output-log ${CMAKE_BINARY_DIR}/../regression/ctest-regression.log
   USES_TERMINAL

@@ -73,9 +73,27 @@ target_link_libraries(actuator_dispatch PUBLIC
   actuator_net
 )
 
+add_library(actuator_app
+  app/app_config.cpp
+)
+
+target_include_directories(actuator_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_app PUBLIC cxx_std_20)
+
 add_executable(actuator
   main.cpp
 )
 
-target_link_libraries(actuator PRIVATE actuator_net)
+target_link_libraries(actuator PRIVATE
+  actuator_app
+  actuator_dispatch
+  actuator_log
+  actuator_command
+  actuator_upload
+  actuator_auth
+  actuator_protocol
+  actuator_net
+  Threads::Threads
+)
 target_include_directories(actuator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator PRIVATE cxx_std_20)
