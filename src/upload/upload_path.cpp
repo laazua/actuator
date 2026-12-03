@@ -1,6 +1,6 @@
 #include "upload/upload_path.hpp"
 
-#include "upload/sha256.hpp"
+#include "common/sha256.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -85,7 +85,7 @@ std::optional<std::string> ValidateUploadId(std::string_view id, size_t max_byte
 }
 
 std::string PathHashHex(std::string_view relative_canonical) {
-    return Sha256Hex(relative_canonical);
+    return actuator::common::Sha256Hex(relative_canonical);
 }
 
 PathValidationResult ValidateAndResolveUploadPath(std::string_view raw_path,

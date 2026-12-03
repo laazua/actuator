@@ -1,7 +1,7 @@
 #include "upload/upload_dispatcher.hpp"
 
 #include "upload/base64.hpp"
-#include "upload/sha256.hpp"
+#include "common/sha256.hpp"
 #include "upload/upload_path.hpp"
 
 #include "protocol/frame_codec.hpp"
@@ -81,7 +81,7 @@ void Log(actuator::log::Logger* logger, actuator::log::LogLevel level, const std
 
 [[nodiscard]] std::string MakeTmpBasename(uint64_t conn_id, const std::string& upload_id, uint64_t seq) {
     // server-generated, no raw upload_id/path in name; use hash fragment
-    const auto h = Sha256Hex(upload_id + ":" + std::to_string(conn_id) + ":" + std::to_string(seq));
+    const auto h = actuator::common::Sha256Hex(upload_id + ":" + std::to_string(conn_id) + ":" + std::to_string(seq));
     return ".actupload_" + h.substr(0, 16) + "_" + std::to_string(seq) + ".tmp";
 }
 
@@ -287,7 +287,7 @@ UploadDispatchResult UploadDispatcher::Dispatch(const actuator::protocol::Reques
         return reject(ProtocolErrorCode::InvalidRequest, "payload.path", "path_rejected");
     }
 
-    const Sha256Digest chunk_digest = Sha256(*decoded);
+    const actuator::common::Sha256Digest chunk_digest = actuator::common::Sha256(*decoded);
 
     // session lookup/create
     UploadSession* sess = state->Find(upload_id);
@@ -425,7 +425,7 @@ UploadDispatchResult UploadDispatcher::Dispatch(const actuator::protocol::Reques
     task.path_hash = sess->path_hash_hex;
 
     const uint64_t expected_received = offset + chunk_len;
-    const Sha256Digest digest_copy = chunk_digest;
+    const actuator::common::Sha256Digest digest_copy = chunk_digest;
     const std::string upload_id_copy = upload_id;
     const std::string req_id_copy = req_id;
     const std::string path_hash_copy = sess->path_hash_hex;

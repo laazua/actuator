@@ -33,6 +33,13 @@ target_link_libraries(actuator_auth PUBLIC actuator_protocol)
 
 find_package(Threads REQUIRED)
 
+add_library(actuator_common
+  common/sha256.cpp
+)
+
+target_include_directories(actuator_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_common PUBLIC cxx_std_20)
+
 add_library(actuator_command
   command/command_runner.cpp
   command/command_executor.cpp
@@ -42,11 +49,9 @@ add_library(actuator_command
 
 target_include_directories(actuator_command PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_command PUBLIC cxx_std_20)
-target_link_libraries(actuator_command PUBLIC actuator_protocol actuator_net Threads::Threads
-                      PRIVATE actuator_upload)
+target_link_libraries(actuator_command PUBLIC actuator_protocol actuator_net actuator_common Threads::Threads)
 
 add_library(actuator_upload
-  upload/sha256.cpp
   upload/base64.cpp
   upload/upload_config.cpp
   upload/upload_path.cpp
@@ -57,7 +62,7 @@ add_library(actuator_upload
 
 target_include_directories(actuator_upload PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_upload PUBLIC cxx_std_20)
-target_link_libraries(actuator_upload PUBLIC actuator_protocol actuator_net Threads::Threads)
+target_link_libraries(actuator_upload PUBLIC actuator_protocol actuator_net actuator_common Threads::Threads)
 
 add_library(actuator_dispatch
   dispatch/connection_handler.cpp

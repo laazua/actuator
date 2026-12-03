@@ -1,6 +1,6 @@
 #pragma once
 
-#include "upload/sha256.hpp"
+#include "common/sha256.hpp"
 #include "upload/upload_config.hpp"
 
 #include <array>
@@ -23,7 +23,7 @@ enum class UploadSessionState : uint8_t {
 struct ChunkDigest {
     uint64_t offset = 0;
     uint32_t size = 0;
-    Sha256Digest sha256{};
+    actuator::common::Sha256Digest sha256{};
 };
 
 struct UploadSession {

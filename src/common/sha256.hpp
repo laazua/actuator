@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace actuator::upload {
+namespace actuator::common {
 
 using Sha256Digest = std::array<uint8_t, 32>;
 
@@ -17,4 +17,4 @@ using Sha256Digest = std::array<uint8_t, 32>;
 [[nodiscard]] std::string Sha256Hex(const std::vector<std::byte>& data);
 [[nodiscard]] std::string ToHex(const Sha256Digest& digest);
 
-}  // namespace actuator::upload
+}  // namespace actuator::common

@@ -129,7 +129,7 @@ add_test(NAME tcp_auth_lockout_integration_test COMMAND tcp_auth_lockout_integra
 add_executable(command_idempotency_test
   unit/command_idempotency_test.cpp
 )
-target_link_libraries(command_idempotency_test PRIVATE actuator_command actuator_protocol actuator_upload Threads::Threads)
+target_link_libraries(command_idempotency_test PRIVATE actuator_command actuator_protocol actuator_common Threads::Threads)
 set_target_properties(command_idempotency_test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 )

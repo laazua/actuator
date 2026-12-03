@@ -2,7 +2,7 @@
 
 #include "command/command_limits.hpp"
 #include "command/command_runner.hpp"
-#include "upload/sha256.hpp"
+#include "common/sha256.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +15,7 @@
 
 namespace actuator::command {
 
-using CommandFingerprint = actuator::upload::Sha256Digest;
+using CommandFingerprint = actuator::common::Sha256Digest;
 
 enum class CommandIdempotencyState : uint8_t {
     InFlight = 1,

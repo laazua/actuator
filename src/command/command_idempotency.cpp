@@ -61,7 +61,7 @@ CommandFingerprint ComputeCommandFingerprint(const std::string& command,
     canon += "\",\"timeout_ms\":";
     canon += std::to_string(timeout_ms);
     canon.push_back('}');
-    return actuator::upload::Sha256(canon);
+    return actuator::common::Sha256(canon);
 }
 
 bool FingerprintEqual(const CommandFingerprint& a, const CommandFingerprint& b) noexcept {

@@ -1,4 +1,4 @@
-#include "upload/sha256.hpp"
+#include "common/sha256.hpp"
 
 #include <array>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <sstream>
 #include <string_view>
 
-namespace actuator::upload {
+namespace actuator::common {
 namespace {
 
 constexpr std::array<uint32_t, 64> kK = {
@@ -126,4 +126,4 @@ std::string ToHex(const Sha256Digest& digest) {
 std::string Sha256Hex(std::string_view data) { return ToHex(Sha256(data)); }
 std::string Sha256Hex(const std::vector<std::byte>& data) { return ToHex(Sha256(data)); }
 
-}  // namespace actuator::upload
+}  // namespace actuator::common
