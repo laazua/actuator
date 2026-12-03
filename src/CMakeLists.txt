@@ -12,6 +12,7 @@ add_library(actuator_log
 
 target_include_directories(actuator_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_log PUBLIC cxx_std_20)
+target_link_libraries(actuator_log PUBLIC Threads::Threads)
 
 add_library(actuator_protocol
   protocol/frame_codec.cpp

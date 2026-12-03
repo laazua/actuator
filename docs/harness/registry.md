@@ -29,7 +29,7 @@
 | O-004 | F-008 | 抽取 SHA-256 到 `src/common`（或等价公共模块），消除 command 对 upload 的私有实现依赖 | done | Evaluator通过 |  | F-008 §12 记录 command->upload PRIVATE 依赖耦合；纯重构，行为不变，全量回归。设计9.6/10通过；代码验收9.8/10通过；ctest 30/30 passed；regression 30/30。见git log。 |
 | O-005 | F-005 | 为认证链路增加 TLS/传输加密支持，避免凭据明文窃听 | todo | Planner->Generator |  | F-005 §10 已知风险；高价值大范围，需独立设计：证书/密钥配置、握手、明文兼容或独立端口策略、错误处理与测试。 |
 | O-006 | F-008 | 收敛 command.exec post-false 后 InFlight 保守残留语义 | done | Evaluator通过 |  | F-008 §12 已知风险；已重设计跨线程状态契约：mutex+原子API，worker先CompleteIfInflight(const&)再post；post-false缓存真实CommandResult并收敛，same-fp dedup hit、different-fp CONFLICT、不重执行。设计9.6/10；代码验收9.6/10；ctest 30/30，regression 30/30。见git log。 |
-| O-007 | F-009 | 降低 StderrLogger 同步写阻塞对调用线程影响 | todo | Planner->Generator |  | F-009 §11/§13 已知取舍；低开销方案需评估有界异步队列/可选后端/降级策略；保持 Logger 接口兼容、脱敏与审计契约，不引入无界内存。 |
+| O-007 | F-009 | 降低 StderrLogger 同步写阻塞对调用线程影响 | done | Evaluator通过 |  | F-009 §11/§13 已知取舍；实现有界异步StderrLogger（双上限队列+单writer+drop newest+event=log_drop内部降级摘要+Flush/dtor drain），Logger接口与既有审计契约兼容。设计9.2/10；代码验收8.7/10后测试修复复审9.3/10通过；ctest 30/30，regression 30/30。见git log。 |
 | O-008 | F-003,F-004 | 处理 JSON 分配开销与协议 Status 重复等低优先级技术债 | todo | Planner->Generator |  | F-004 §13/F-003 §12；仅在有证据时优化 nlohmann/json 热点或替换策略；Status 重复仅在三处以上/维护收益明确时抽 common；避免大重构。 |
 
 ## 状态说明
