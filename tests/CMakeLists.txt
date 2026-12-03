@@ -116,6 +116,16 @@ set_target_properties(tcp_auth_integration_test PROPERTIES
 )
 add_test(NAME tcp_auth_integration_test COMMAND tcp_auth_integration_test)
 
+add_executable(tcp_auth_lockout_integration_test
+  integration/tcp_auth_lockout_integration_test.cpp
+)
+target_link_libraries(tcp_auth_lockout_integration_test PRIVATE
+  actuator_dispatch actuator_auth actuator_protocol actuator_net Threads::Threads)
+set_target_properties(tcp_auth_lockout_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME tcp_auth_lockout_integration_test COMMAND tcp_auth_lockout_integration_test)
+
 add_executable(command_idempotency_test
   unit/command_idempotency_test.cpp
 )
@@ -255,6 +265,7 @@ set_tests_properties(
   tcp_protocol_integration_test
   auth_test
   tcp_auth_integration_test
+  tcp_auth_lockout_integration_test
   command_idempotency_test
   command_dispatcher_test
   command_runner_test
@@ -288,6 +299,7 @@ add_custom_target(regression
     tcp_protocol_integration_test
     auth_test
     tcp_auth_integration_test
+    tcp_auth_lockout_integration_test
     command_idempotency_test
     command_dispatcher_test
     command_runner_test

@@ -35,7 +35,11 @@ public:
     [[nodiscard]] Status send(std::span<const std::byte> data);
     [[nodiscard]] Status send(std::string_view data);
 
+    // Closes with the default "client_close" reason.
     void close();
+    // Closes with an explicit reason. `reason` must be a fixed server-side literal
+    // (never client input): it is written verbatim into the close audit log.
+    void close(std::string_view reason);
     [[nodiscard]] std::any& context() noexcept;
     [[nodiscard]] const std::any& context() const noexcept;
 

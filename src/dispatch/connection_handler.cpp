@@ -83,12 +83,14 @@ actuator::net::Callbacks ConnectionHandler::MakeCallbacks() {
             auto req = codec.parse_request(std::span<const std::byte>(body.data(), body.size()), conn.id());
             actuator::protocol::Response resp;
             bool send_resp = true;
+            bool close_after_send = false;
             if (!req.ok()) {
                 resp = codec.make_error(req.error.request_id, req.error.code, req.error.msg, req.error.field);
             } else {
                 auto gr = gate->Process(state.auth, *req.value, conn.id());
                 if (gr.handled) {
                     resp = std::move(gr.response);
+                    close_after_send = gr.close_after_send;
                 } else if (req.value->type == "command.exec" && deps && deps->command_dispatcher != nullptr) {
                     if (!state.commands) {
                         state.commands = std::make_shared<actuator::command::ConnectionCommandState>();
@@ -132,6 +134,11 @@ actuator::net::Callbacks ConnectionHandler::MakeCallbacks() {
                 return;
             }
             (void)conn.send(std::span<const std::byte>(out.data(), out.size()));
+            if (close_after_send) {
+                // best-effort delivery then fail-closed; remaining decoded frames in this batch are dropped.
+                conn.close("auth_failure_limit");
+                return;
+            }
         }
     };
 

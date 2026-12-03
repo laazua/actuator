@@ -2,6 +2,7 @@
 
 #include "protocol/frame_codec.hpp"
 
+#include <cstdint>
 #include <memory>
 
 namespace actuator::upload {
@@ -15,6 +16,7 @@ namespace actuator::auth {
 
 struct ConnectionAuthState {
     bool authenticated = false;
+    std::uint32_t auth_failures = 0;  // credential failures while unauthenticated; reset on success
 };
 
 struct ConnectionProtocolState {

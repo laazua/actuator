@@ -10,9 +10,14 @@
 
 namespace actuator::auth {
 
+// Connection-level brute-force limit: after this many credential failures on an
+// unauthenticated connection the gate asks the caller to close it.
+inline constexpr std::uint32_t kMaxAuthFailures = 5;
+
 struct GateResult {
     bool handled = false;          // true: response produced, do not dispatch business
     protocol::Response response;   // valid when handled
+    bool close_after_send = false; // true: send response, then close (auth failure limit)
 };
 
 class AuthGate {

@@ -19,6 +19,7 @@ using actuator::auth::Authenticator;
 using actuator::auth::AuthGate;
 using actuator::auth::ConnectionAuthState;
 using actuator::auth::GateResult;
+using actuator::auth::kMaxAuthFailures;
 using actuator::auth::SecureEqual;
 using actuator::auth::ValidateAuthConfig;
 using actuator::log::LogLevel;
@@ -264,6 +265,16 @@ void test_authenticator_verify_no_early_return_observable_contract() {
     return AuthGate(std::move(*auth.value), logger);
 }
 
+[[nodiscard]] Request WrongLogin(std::string id) {
+    return MakeRequest(std::move(id), "auth.login",
+                       nlohmann::json{{"username", "admin"}, {"credential", "bad"}});
+}
+
+[[nodiscard]] Request OkLogin(std::string id) {
+    return MakeRequest(std::move(id), "auth.login",
+                       nlohmann::json{{"username", "admin"}, {"credential", "s3cret"}});
+}
+
 void test_gate_rejects_unauthenticated_non_login() {
     AuthGate gate = MakeGate();
     ConnectionAuthState state;
@@ -487,6 +498,193 @@ void test_gate_logger_nullptr_safe() {
     assert(denied.response.code == ProtocolErrorCode::Unauthorized);
 }
 
+void test_gate_fail_count_increments() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i <= 4; ++i) {
+        auto res = gate.Process(state, WrongLogin("w" + std::to_string(i)), 1);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Unauthorized);
+        assert(!res.close_after_send);
+        assert(state.auth_failures == i);
+    }
+    assert(!state.authenticated);
+}
+
+void test_gate_fail_threshold_closes() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i < kMaxAuthFailures; ++i) {
+        auto res = gate.Process(state, WrongLogin("w" + std::to_string(i)), 2);
+        assert(!res.close_after_send);
+    }
+    auto res = gate.Process(state, WrongLogin("w5"), 2);
+    assert(res.handled);
+    assert(res.response.code == ProtocolErrorCode::Unauthorized);
+    assert(res.close_after_send);
+    assert(state.auth_failures == kMaxAuthFailures);
+    assert(!state.authenticated);
+}
+
+void test_gate_fail_response_identical() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    auto first = gate.Process(state, WrongLogin("same"), 3);
+    assert(first.handled);
+    for (std::uint32_t i = 2; i < kMaxAuthFailures; ++i) {
+        (void)gate.Process(state, WrongLogin("same"), 3);
+    }
+    auto fifth = gate.Process(state, WrongLogin("same"), 3);
+    assert(fifth.close_after_send);
+    assert(first.response.v == fifth.response.v);
+    assert(first.response.id == fifth.response.id);
+    assert(first.response.ok == fifth.response.ok);
+    assert(first.response.code == fifth.response.code);
+    assert(first.response.msg == fifth.response.msg);
+    assert(first.response.data == fifth.response.data);
+    assert(first.response.error == fifth.response.error);
+}
+
+void test_gate_fail_flag_sticky_beyond_threshold() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i <= kMaxAuthFailures; ++i) {
+        (void)gate.Process(state, WrongLogin("w" + std::to_string(i)), 4);
+    }
+    for (int i = 0; i < 2; ++i) {
+        auto res = gate.Process(state, WrongLogin("extra"), 4);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Unauthorized);
+        assert(res.close_after_send);
+    }
+}
+
+void test_gate_success_resets_fail_count() {
+    TestLogger logger;
+    AuthGate gate = MakeGate(&logger);
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i < kMaxAuthFailures; ++i) {
+        (void)gate.Process(state, WrongLogin("w" + std::to_string(i)), 5);
+    }
+    assert(state.auth_failures == kMaxAuthFailures - 1);
+    auto ok = gate.Process(state, OkLogin("ok"), 5);
+    assert(ok.handled);
+    assert(ok.response.code == ProtocolErrorCode::Ok);
+    assert(!ok.close_after_send);
+    assert(state.authenticated);
+    assert(state.auth_failures == 0);
+    // Authenticated branch: failures neither accumulate nor reset (already 0).
+    auto bad_after = gate.Process(state, WrongLogin("w-after"), 5);
+    assert(bad_after.response.code == ProtocolErrorCode::Unauthorized);
+    assert(!bad_after.close_after_send);
+    assert(state.auth_failures == 0);
+    assert(state.authenticated);
+}
+
+void test_gate_invalid_format_not_counted() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    for (int i = 0; i < 6; ++i) {
+        auto req = MakeRequest("bad" + std::to_string(i), "auth.login", nlohmann::json{{"username", "admin"}});
+        auto res = gate.Process(state, req, 6);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::InvalidRequest);
+        assert(!res.close_after_send);
+        assert(state.auth_failures == 0);
+    }
+}
+
+void test_gate_non_auth_request_not_counted() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    for (int i = 0; i < 6; ++i) {
+        auto req = MakeRequest("c" + std::to_string(i), "command.exec", nlohmann::json::object());
+        auto res = gate.Process(state, req, 7);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Unauthorized);
+        assert(!res.close_after_send);
+        assert(state.auth_failures == 0);
+    }
+    assert(!state.authenticated);
+}
+
+void test_gate_authenticated_bad_login_not_counted() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    auto ok = gate.Process(state, OkLogin("ok"), 8);
+    assert(ok.response.code == ProtocolErrorCode::Ok);
+    for (int i = 0; i < 6; ++i) {
+        auto res = gate.Process(state, WrongLogin("bad" + std::to_string(i)), 8);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Unauthorized);
+        assert(!res.close_after_send);
+    }
+    assert(state.authenticated);
+    assert(state.auth_failures == 0);
+    auto allowed = gate.Process(state, MakeRequest("p", "ping", nlohmann::json::object()), 8);
+    assert(!allowed.handled);
+}
+
+void test_gate_fail_count_isolated_per_connection() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState a;
+    ConnectionAuthState b;
+    for (std::uint32_t i = 1; i <= 4; ++i) {
+        (void)gate.Process(a, WrongLogin("a" + std::to_string(i)), 9);
+    }
+    auto b_res = gate.Process(b, WrongLogin("b1"), 10);
+    assert(b_res.response.code == ProtocolErrorCode::Unauthorized);
+    assert(!b_res.close_after_send);
+    assert(a.auth_failures == 4);
+    assert(b.auth_failures == 1);
+}
+
+void test_gate_threshold_constant() {
+    assert(kMaxAuthFailures == 5);
+}
+
+void test_gate_lockout_log_fields() {
+    TestLogger logger;
+    AuthGate gate = MakeGate(&logger);
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i <= kMaxAuthFailures; ++i) {
+        (void)gate.Process(state, WrongLogin("lock" + std::to_string(i)), 11);
+    }
+    bool saw_fails5 = false;
+    bool saw_lockout = false;
+    for (const auto& e : logger.entries) {
+        if (Contains(e.message, "event=auth_login") && Contains(e.message, "fails=5")) {
+            saw_fails5 = true;
+        }
+        if (Contains(e.message, "event=auth_lockout")) {
+            saw_lockout = true;
+            assert(Contains(e.message, "conn_id=11"));
+            assert(Contains(e.message, "request_id=lock5"));
+            assert(Contains(e.message, "type=auth.login"));
+            assert(Contains(e.message, "code=UNAUTHORIZED"));
+            assert(Contains(e.message, "reason=auth_failure_limit"));
+            assert(Contains(e.message, "fails=5"));
+        }
+        assert(e.message.find("admin") == std::string::npos);
+        assert(e.message.find("s3cret") == std::string::npos);
+        assert(e.message.find("bad") == std::string::npos);
+        assert(e.message.find("payload=") == std::string::npos);
+    }
+    assert(saw_fails5);
+    assert(saw_lockout);
+}
+
+void test_gate_lockout_logger_nullptr() {
+    AuthGate gate = MakeGate(nullptr);
+    ConnectionAuthState state;
+    for (std::uint32_t i = 1; i <= kMaxAuthFailures; ++i) {
+        auto res = gate.Process(state, WrongLogin("w" + std::to_string(i)), 12);
+        assert(res.handled);
+    }
+    auto last = gate.Process(state, WrongLogin("w6"), 12);
+    assert(last.close_after_send);
+}
+
 void test_auth_login_registered_in_protocol_codec() {
     ProtocolCodec codec;
     assert(codec.is_known_type("auth.login"));
@@ -523,6 +721,18 @@ int main() {
     test_gate_no_sensitive_data_in_response();
     test_gate_logs_metadata_only();
     test_gate_logger_nullptr_safe();
+    test_gate_fail_count_increments();
+    test_gate_fail_threshold_closes();
+    test_gate_fail_response_identical();
+    test_gate_fail_flag_sticky_beyond_threshold();
+    test_gate_success_resets_fail_count();
+    test_gate_invalid_format_not_counted();
+    test_gate_non_auth_request_not_counted();
+    test_gate_authenticated_bad_login_not_counted();
+    test_gate_fail_count_isolated_per_connection();
+    test_gate_threshold_constant();
+    test_gate_lockout_log_fields();
+    test_gate_lockout_logger_nullptr();
     test_auth_login_registered_in_protocol_codec();
     return 0;
 }

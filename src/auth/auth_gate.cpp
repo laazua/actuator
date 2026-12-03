@@ -138,17 +138,40 @@ GateResult AuthGate::Process(ConnectionAuthState& state, const protocol::Request
             const bool verified = authenticator_.Verify(username, credential);
             if (verified) {
                 state.authenticated = true;
+                state.auth_failures = 0;
                 Log(logger_, log::LogLevel::Info,
                     "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
                         " type=auth.login result=ok code=OK");
                 return GateResult{true, MakeOk(req_id)};
             }
 
-            // Invalid credentials: do not downgrade existing authenticated state.
+            // Invalid credentials: do not downgrade existing authenticated state, and do not
+            // count attempts on an already trusted connection.
+            if (state.authenticated) {
+                Log(logger_, log::LogLevel::Warn,
+                    "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
+                        " type=auth.login result=fail code=UNAUTHORIZED");
+                return GateResult{true, MakeUnauthorized(req_id)};
+            }
+
+            // Count only verification failures; malformed requests returned above are not counted.
+            // Build response and log text first, commit the counter last: if anything throws, the
+            // attempt is not consumed and the outer catch maps it to INTERNAL_ERROR.
+            const std::uint32_t fails = state.auth_failures + 1;
+            const bool lockout = fails >= kMaxAuthFailures;
+            auto unauthorized = MakeUnauthorized(req_id);
+            const std::string fails_text = std::to_string(fails);
             Log(logger_, log::LogLevel::Warn,
                 "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
-                    " type=auth.login result=fail code=UNAUTHORIZED");
-            return GateResult{true, MakeUnauthorized(req_id)};
+                    " type=auth.login result=fail code=UNAUTHORIZED fails=" + fails_text);
+            if (lockout) {
+                Log(logger_, log::LogLevel::Warn,
+                    "event=auth_lockout conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
+                        " type=auth.login result=fail code=UNAUTHORIZED reason=auth_failure_limit fails=" +
+                        fails_text);
+            }
+            state.auth_failures = fails;
+            return GateResult{true, std::move(unauthorized), lockout};
         }
 
         if (!state.authenticated) {

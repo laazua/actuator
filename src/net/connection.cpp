@@ -97,14 +97,18 @@ Status Connection::send(std::string_view data) {
 }
 
 void Connection::close() {
+    close("client_close");
+}
+
+void Connection::close(std::string_view reason) {
     if (closing_) {
         return;
     }
     if (server_ != nullptr) {
-        server_->mark_close(*this, "client_close");
+        server_->mark_close(*this, reason);
     } else {
         closing_ = true;
-        close_reason_ = "client_close";
+        close_reason_ = std::string(reason);
     }
 }
 
