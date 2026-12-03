@@ -20,6 +20,8 @@ struct AppConfig {
     std::vector<std::string> command_allow;
     uint32_t command_timeout_ms = 30000;
     size_t max_connections = 1024;
+    std::string tls_cert_file;
+    std::string tls_key_file;
     bool show_help = false;
 };
 

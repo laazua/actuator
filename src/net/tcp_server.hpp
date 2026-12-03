@@ -4,6 +4,7 @@
 #include "net/logger.hpp"
 #include "net/status.hpp"
 #include "net/tcp_server_config.hpp"
+#include "net/tls_context.hpp"
 #include "net/unique_fd.hpp"
 
 #include <atomic>
@@ -67,6 +68,10 @@ private:
     void handle_client_event(int fd, uint32_t events);
     void read_loop(Connection& conn);
     void flush_write_queue(Connection& conn);
+    void drive_tls(Connection& conn);
+    void read_or_drive_tls(Connection& conn);
+    void update_epoll_by_wants(Connection& conn);
+    [[nodiscard]] bool create_tls_session_for_connection(Connection& conn);
     void dispatch_on_accept(Connection& conn);
     void dispatch_on_data(Connection& conn, std::span<const std::byte> data);
     void dispatch_on_close(Connection& conn, std::string_view reason);
@@ -85,6 +90,7 @@ private:
     Callbacks callbacks_;
     actuator::log::Logger* logger_ = nullptr;
     actuator::log::NullLogger null_logger_;
+    std::shared_ptr<TlsContext> tls_ctx_;
 
     UniqueFd listen_fd_;
     UniqueFd epoll_fd_;

@@ -4,10 +4,14 @@
 
 #include "net/tcp_server.hpp"
 
+#include "net/tls_session.hpp"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -246,10 +250,23 @@ Status TcpServer::start() {
     stop_requested_.store(false, std::memory_order_release);
     pending_close_fds_.clear();
     connections_.clear();
+    tls_ctx_.reset();
     {
         std::lock_guard<std::mutex> lk(post_mu_);
         posted_tasks_.clear();
         accepting_posts_ = false;
+    }
+
+    if (config_.tls.enabled) {
+        std::shared_ptr<TlsContext> ctx;
+        const Status tls_st = TlsContext::Create(config_.tls, ctx);
+        if (!tls_st.ok()) {
+            log(actuator::log::LogLevel::Error,
+                "event=tls_config result=fail code=TLS_CONFIG_INVALID msg=" + tls_st.message());
+            return tls_st;
+        }
+        tls_ctx_ = std::move(ctx);
+        log(actuator::log::LogLevel::Info, "event=tls_config result=ok mode=tls");
     }
 
     const Status lst = init_listen_socket();
@@ -511,6 +528,37 @@ void TcpServer::dispatch_on_close(Connection& conn, std::string_view reason) {
         }
     }
 }
+bool TcpServer::create_tls_session_for_connection(Connection& conn) {
+    if (tls_ctx_ == nullptr || tls_ctx_->native() == nullptr) {
+        return false;
+    }
+    ERR_clear_error();
+    SSL* ssl = SSL_new(tls_ctx_->native());
+    if (ssl == nullptr) {
+        ERR_clear_error();
+        return false;
+    }
+    BIO* rbio = BIO_new(BIO_s_mem());
+    BIO* wbio = BIO_new(BIO_s_mem());
+    if (rbio == nullptr || wbio == nullptr) {
+        if (rbio != nullptr) {
+            BIO_free(rbio);
+        }
+        if (wbio != nullptr) {
+            BIO_free(wbio);
+        }
+        SSL_free(ssl);
+        ERR_clear_error();
+        return false;
+    }
+    SSL_set_bio(ssl, rbio, wbio);  // SSL owns BIOs after this
+    SSL_set_accept_state(ssl);
+    conn.tls_ = std::make_unique<TlsSession>(ssl, rbio, wbio);
+    conn.tls_set_wants(false, false);
+    ERR_clear_error();
+    return true;
+}
+
 void TcpServer::accept_loop() {
     while (true) {
         sockaddr_storage ss{};
@@ -551,10 +599,28 @@ void TcpServer::accept_loop() {
                 continue;
             }
 
+            if (tls_ctx_ != nullptr) {
+                if (!create_tls_session_for_connection(it->second)) {
+                    log(actuator::log::LogLevel::Error,
+                        "event=tls_session result=fail stage=ssl_new conn_id=" + std::to_string(conn_id) +
+                            " fd=" + std::to_string(fd) + " code=TLS_SESSION_CREATE_FAILED");
+                    del_epoll(fd);
+                    connections_.erase(fd);
+                    continue;
+                }
+            }
+
             log(actuator::log::LogLevel::Info,
                 "event=accept result=ok conn_id=" + std::to_string(conn_id) + " fd=" + std::to_string(fd) +
-                    " peer=" + peer_to_string(it->second.peer()));
+                    " peer=" + peer_to_string(it->second.peer()) +
+                    (tls_ctx_ != nullptr ? " tls=enabled" : ""));
             dispatch_on_accept(it->second);
+            if (tls_ctx_ != nullptr) {
+                Connection* c = find_connection(fd);
+                if (c != nullptr && !c->closing()) {
+                    drive_tls(*c);
+                }
+            }
             continue;
         }
 
@@ -626,12 +692,208 @@ void TcpServer::flush_write_queue(Connection& conn) {
     }
 
     if (!conn.closing() && !conn.has_pending_write()) {
-        const uint32_t events = EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR;
+        const bool keep_out = conn.tls_has_pending_plaintext() || conn.tls_wants_write();
+        const uint32_t events =
+            EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR | (keep_out ? EPOLLOUT : 0U);
         const Status st = mod_epoll(conn.fd(), events);
         if (!st.ok()) {
             dispatch_on_error(&conn, "epoll_mod_remove_out", st.error_code());
             mark_close(conn, "epoll_error");
         }
+    }
+}
+
+void TcpServer::update_epoll_by_wants(Connection& conn) {
+    if (!epoll_fd_.valid() || conn.closing() || !conn.fd_.valid()) {
+        return;
+    }
+    uint32_t events = EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR;
+    const bool need_out = conn.has_pending_write() || conn.tls_has_pending_plaintext() || conn.tls_wants_write();
+    if (need_out) {
+        events |= EPOLLOUT;
+    }
+    const Status st = mod_epoll(conn.fd(), events);
+    if (!st.ok()) {
+        dispatch_on_error(&conn, "epoll_mod", st.error_code());
+        mark_close(conn, "epoll_error");
+    }
+}
+
+void TcpServer::drive_tls(Connection& conn) {
+    if (!conn.tls_active() || conn.closing()) {
+        return;
+    }
+
+    auto drain_wbio = [&](Connection& c) -> bool {
+        const Status st = c.tls_drain_wbio_to_write_queue();
+        return st.ok() && !c.closing();
+    };
+
+    for (int guard = 0; guard < 64 && !conn.closing(); ++guard) {
+        TlsSession& tls = *conn.tls_;
+
+        if (tls.state() == TlsState::Handshake) {
+            const TlsIoResult hr = tls.handshake();
+            conn.tls_set_wants(hr.kind == TlsIoResult::Kind::WantRead, hr.kind == TlsIoResult::Kind::WantWrite);
+            if (!drain_wbio(conn)) {
+                break;
+            }
+            if (hr.kind == TlsIoResult::Kind::Ok) {
+                continue;
+            }
+            if (hr.kind == TlsIoResult::Kind::WantRead || hr.kind == TlsIoResult::Kind::WantWrite) {
+                break;
+            }
+            if (hr.kind == TlsIoResult::Kind::Closed) {
+                mark_close(conn, "peer_closed");
+                break;
+            }
+            log(actuator::log::LogLevel::Warn,
+                "event=tls_handshake result=fail conn_id=" + std::to_string(conn.id()) +
+                    " fd=" + std::to_string(conn.fd()) + " code=TLS_HANDSHAKE_FAILED");
+            mark_close(conn, "tls_handshake_failed");
+            break;
+        }
+
+        if (tls.state() == TlsState::Established) {
+            if (conn.tls_has_pending_plaintext()) {
+                auto& front = conn.tls_pending_plaintext_.front();
+                const size_t front_size = front.size();
+                const TlsIoResult wr = tls.write_plaintext(
+                    std::span<const std::byte>(front.data(), front_size));
+                conn.tls_set_wants(wr.kind == TlsIoResult::Kind::WantRead, wr.kind == TlsIoResult::Kind::WantWrite);
+                if (!drain_wbio(conn)) {
+                    break;
+                }
+                if (wr.kind == TlsIoResult::Kind::Ok) {
+                    if (conn.tls_pending_plain_bytes_ >= front_size) {
+                        conn.tls_pending_plain_bytes_ -= front_size;
+                    } else {
+                        conn.tls_pending_plain_bytes_ = 0;
+                    }
+                    conn.tls_pending_plaintext_.pop_front();
+                    continue;
+                }
+                if (wr.kind == TlsIoResult::Kind::WantRead || wr.kind == TlsIoResult::Kind::WantWrite) {
+                    break;
+                }
+                conn.clear_tls_pending_plaintext();
+                log(actuator::log::LogLevel::Error,
+                    "event=tls_error result=error stage=write conn_id=" + std::to_string(conn.id()) +
+                        " code=TLS_IO_ERROR");
+                dispatch_on_error(&conn, "tls_write", std::error_code());
+                mark_close(conn, "tls_io_error");
+                break;
+            }
+
+            const bool should_read = conn.tls_wants_read() || conn.tls_wants_write() || tls.rbio_pending() > 0;
+            if (should_read) {
+                while (!conn.closing()) {
+                    auto out = conn.read_buffer();
+                    const TlsIoResult rr = tls.read_plaintext(
+                        std::span<std::byte>(out.data(), out.size()));
+                    conn.tls_set_wants(rr.kind == TlsIoResult::Kind::WantRead, rr.kind == TlsIoResult::Kind::WantWrite);
+                    if (!drain_wbio(conn)) {
+                        break;
+                    }
+                    if (rr.kind == TlsIoResult::Kind::Ok) {
+                        if (rr.bytes > 0) {
+                            dispatch_on_data(conn, std::span<const std::byte>(out.data(), rr.bytes));
+                            if (conn.closing() || conn_unavailable_after_callback(conn.fd())) {
+                                break;
+                            }
+                        }
+                        if (tls.state() != TlsState::Established) {
+                            break;
+                        }
+                        if (tls.rbio_pending() == 0 && !conn.tls_wants_write()) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (rr.kind == TlsIoResult::Kind::WantRead || rr.kind == TlsIoResult::Kind::WantWrite) {
+                        break;
+                    }
+                    if (rr.kind == TlsIoResult::Kind::Closed) {
+                        mark_close(conn, "peer_closed");
+                        break;
+                    }
+                    log(actuator::log::LogLevel::Error,
+                        "event=tls_error result=error stage=read conn_id=" + std::to_string(conn.id()) +
+                            " code=TLS_IO_ERROR");
+                    dispatch_on_error(&conn, "tls_read", std::error_code());
+                    mark_close(conn, "tls_io_error");
+                    break;
+                }
+                if (conn.closing()) {
+                    break;
+                }
+                // Progress only when work can be done now: pending ciphertext or write-driven TLS progress.
+                if (conn.tls_wants_write() || (conn.tls_ && conn.tls_->rbio_pending() > 0)) {
+                    continue;
+                }
+                break;
+            }
+
+            break;
+        }
+
+        break;
+    }
+
+    if (!conn.closing()) {
+        flush_write_queue(conn);
+    }
+    if (!conn.closing()) {
+        update_epoll_by_wants(conn);
+    }
+}
+
+void TcpServer::read_or_drive_tls(Connection& conn) {
+    if (!conn.tls_active()) {
+        read_loop(conn);
+        return;
+    }
+
+    while (!conn.closing()) {
+        auto buf = conn.read_buffer();
+        const ssize_t n = ::recv(conn.fd(), buf.data(), buf.size(), 0);
+        if (n > 0) {
+            if (conn.tls_->rbio_pending() + static_cast<size_t>(n) > config_.max_tls_rbio_bytes) {
+                log(actuator::log::LogLevel::Error,
+                    "event=tls_error result=error conn_id=" + std::to_string(conn.id()) +
+                        " code=TLS_BUFFER_LIMIT stage=rbio");
+                mark_close(conn, "tls_buffer_limit");
+                return;
+            }
+            const Status fst = conn.tls_->feed_ciphertext(std::span<const std::byte>(buf.data(), static_cast<size_t>(n)));
+            if (!fst.ok()) {
+                log(actuator::log::LogLevel::Error,
+                    "event=tls_error result=error conn_id=" + std::to_string(conn.id()) +
+                        " code=TLS_IO_ERROR stage=rbio_feed");
+                mark_close(conn, "tls_io_error");
+                return;
+            }
+            drive_tls(conn);
+            if (conn.closing() || conn_unavailable_after_callback(conn.fd())) {
+                return;
+            }
+            continue;
+        }
+        if (n == 0) {
+            mark_close(conn, "peer_closed");
+            return;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        const std::error_code ec = errno_ec();
+        dispatch_on_error(&conn, "recv", ec);
+        mark_close(conn, "recv_error");
+        return;
     }
 }
 
@@ -654,7 +916,7 @@ void TcpServer::handle_client_event(int fd, uint32_t events) {
     }
 
     if (((events & EPOLLIN) != 0U) || ((events & EPOLLRDHUP) != 0U)) {
-        read_loop(*conn);
+        read_or_drive_tls(*conn);
         if (conn_unavailable_after_callback(fd)) {
             return;
         }
@@ -666,7 +928,11 @@ void TcpServer::handle_client_event(int fd, uint32_t events) {
     }
 
     if ((events & EPOLLOUT) != 0U) {
-        flush_write_queue(*conn);
+        if (conn->tls_active()) {
+            drive_tls(*conn);
+        } else {
+            flush_write_queue(*conn);
+        }
         if (conn_unavailable_after_callback(fd)) {
             return;
         }
@@ -678,7 +944,15 @@ void TcpServer::handle_client_event(int fd, uint32_t events) {
     }
 
     if ((events & EPOLLHUP) != 0U) {
-        if (conn->has_pending_write()) {
+        if (conn->tls_active()) {
+            drive_tls(*conn);
+            if (conn_unavailable_after_callback(fd)) {
+                return;
+            }
+            conn = find_connection(fd);
+            if (conn == nullptr || conn->closing()) {
+                return;
+            }
             flush_write_queue(*conn);
             if (conn_unavailable_after_callback(fd)) {
                 return;
@@ -687,9 +961,23 @@ void TcpServer::handle_client_event(int fd, uint32_t events) {
             if (conn == nullptr || conn->closing()) {
                 return;
             }
-        }
-        if (!conn->has_pending_write()) {
-            mark_close(*conn, "peer_hup");
+            if (!conn->has_pending_write() && !conn->tls_has_pending_plaintext() && !conn->tls_wants_write()) {
+                mark_close(*conn, "peer_hup");
+            }
+        } else {
+            if (conn->has_pending_write()) {
+                flush_write_queue(*conn);
+                if (conn_unavailable_after_callback(fd)) {
+                    return;
+                }
+                conn = find_connection(fd);
+                if (conn == nullptr || conn->closing()) {
+                    return;
+                }
+            }
+            if (!conn->has_pending_write()) {
+                mark_close(*conn, "peer_hup");
+            }
         }
     }
 }
@@ -765,6 +1053,7 @@ void TcpServer::shutdown_internal() {
                 " closed_connections=" + std::to_string(closed_connections));
     }
     running_ = false;
+    tls_ctx_.reset();
 }
 
 Status TcpServer::poll(int timeout_ms) {

@@ -259,6 +259,33 @@ set_target_properties(app_smoke_integration_test PROPERTIES
 )
 add_test(NAME app_smoke_integration_test COMMAND app_smoke_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
+
+add_executable(tls_config_test
+  unit/tls_config_test.cpp
+)
+target_link_libraries(tls_config_test PRIVATE actuator_app actuator_tls OpenSSL::SSL OpenSSL::Crypto)
+target_compile_definitions(tls_config_test PRIVATE ACTUATOR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+set_target_properties(tls_config_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME tls_config_test COMMAND tls_config_test)
+
+add_executable(tls_session_test
+  unit/tls_session_test.cpp
+)
+target_link_libraries(tls_session_test PRIVATE actuator_tls OpenSSL::SSL OpenSSL::Crypto)
+target_compile_definitions(tls_session_test PRIVATE ACTUATOR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+set_target_properties(tls_session_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME tls_session_test COMMAND tls_session_test)
+
+add_executable(tcp_tls_integration_test
+  integration/tcp_tls_integration_test.cpp
+)
+target_link_libraries(tcp_tls_integration_test PRIVATE
+  actuator_dispatch actuator_log actuator_upload actuator_command actuator_auth actuator_protocol actuator_net actuator_tls
+  Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
+target_compile_definitions(tcp_tls_integration_test PRIVATE ACTUATOR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+set_target_properties(tcp_tls_integration_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_test(NAME tcp_tls_integration_test COMMAND tcp_tls_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
 # F-010: regression suite labels (all existing + core e2e)
 set_tests_properties(
   smoke_test
@@ -291,6 +318,9 @@ set_tests_properties(
   connection_handler_unit_test
   app_config_unit_test
   app_smoke_integration_test
+  tls_config_test
+  tls_session_test
+  tcp_tls_integration_test
   PROPERTIES LABELS "regression"
 )
 
@@ -326,6 +356,9 @@ add_custom_target(regression
     connection_handler_unit_test
     app_config_unit_test
     app_smoke_integration_test
+    tls_config_test
+    tls_session_test
+    tcp_tls_integration_test
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/../regression
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L regression --output-on-failure --output-log ${CMAKE_BINARY_DIR}/../regression/ctest-regression.log
   USES_TERMINAL

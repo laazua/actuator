@@ -32,7 +32,7 @@ struct Env {
 
     explicit Env(const std::string& name, upload::UploadConfig cfg_override = {})
         : root(make_root(name)),
-          server(net::TcpServerConfig{"127.0.0.1", 0, 64, 10, 4096, 1024 * 1024, 50, 64, nullptr}),
+          server(net::TcpServerConfig{"127.0.0.1", 0, 64, 10, 4096, 1024 * 1024, 128 * 1024, 50, 64, nullptr, {}}),
           exec([&] { cfg_override.upload_root = root; if (cfg_override.max_chunk_bytes == 512*1024 && cfg_override.max_file_size == 16*1024*1024){} return cfg_override; }()),
           disp(server, exec, codec, [&] { upload::UploadConfig c = cfg_override; c.upload_root = root; return c; }(), std::filesystem::canonical(root).string(), nullptr),
           state(std::make_shared<upload::ConnectionUploadState>()) {

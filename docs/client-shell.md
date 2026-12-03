@@ -57,7 +57,7 @@ export ACTUATOR_AUTH_CREDENTIAL='change-me'
 - 必须先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`。
 - `id` 会原样关联响应；建议每个请求唯一。
 - 正文默认上限 `1MiB`，硬上限 `16MiB`。
-- 不支持 HTTP、文本换行协议、TLS（当前未实现）。
+- 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；明文模式仅用于受信任开发环境。
 - 未认证返回 `UNAUTHORIZED`；非法 JSON/帧返回协议错误。
 
 ---
@@ -116,6 +116,40 @@ PY
 ```
 
 注意：`ACTUATOR_AUTH_CREDENTIAL` 给服务端环境，客户端 shell 里也需要同一个凭据；示例中客户端读取 `os.environ`，不要把真实凭据写进脚本。
+
+### TLS 客户端（服务端启用 `--tls-cert/--tls-key` 时）
+
+```bash
+ACTUATOR_AUTH_CREDENTIAL='change-me' python3 - <<'PY'
+import socket, json, struct, os, ssl
+
+HOST, PORT = "127.0.0.1", 9000
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE  # 测试/自签证书；生产应配置受信 CA 并校验主机名
+
+def frame(obj):
+    body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return struct.pack(">I", len(body)) + body
+
+def read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk: raise EOFError
+        buf += chunk
+    return buf
+
+def read_frame(sock):
+    n = struct.unpack(">I", read_exact(sock, 4))[0]
+    return json.loads(read_exact(sock, n).decode("utf-8"))
+
+with socket.create_connection((HOST, PORT)) as raw:
+    with ctx.wrap_socket(raw, server_hostname=HOST) as s:
+        s.sendall(frame({"v":1,"id":"1","type":"auth.login","payload":{"username":"admin","credential":os.environ["ACTUATOR_AUTH_CREDENTIAL"]}}))
+        print(read_frame(s))
+PY
+```
 
 ### `command.exec` payload
 

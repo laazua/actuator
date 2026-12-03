@@ -1,3 +1,13 @@
+find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
+
+add_library(actuator_tls
+  net/tls_context.cpp
+  net/tls_session.cpp
+)
+target_include_directories(actuator_tls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_tls PUBLIC cxx_std_20)
+target_link_libraries(actuator_tls PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+
 add_library(actuator_net
   net/connection.cpp
   net/tcp_server.cpp
@@ -5,6 +15,7 @@ add_library(actuator_net
 
 target_include_directories(actuator_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_net PUBLIC cxx_std_20)
+target_link_libraries(actuator_net PUBLIC actuator_tls)
 
 add_library(actuator_log
   log/stderr_logger.cpp

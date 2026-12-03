@@ -70,7 +70,10 @@ std::string UsageText(const char* prog) {
        << "  --command-allow <csv>        Allowed commands, optional repeat/comma-separated (env ACTUATOR_COMMAND_ALLOW)\n"
        << "  --command-timeout-ms <ms>    Command timeout ms, optional (env ACTUATOR_COMMAND_TIMEOUT_MS)\n"
        << "  --max-connections <n>        Max connections, optional (env ACTUATOR_MAX_CONNECTIONS)\n"
-       << "  --help                       Show this help\n";
+       << "  --tls-cert <path>            TLS server certificate PEM (env ACTUATOR_TLS_CERT; must pair with --tls-key)\n"
+       << "  --tls-key <path>             TLS server private key PEM (env ACTUATOR_TLS_KEY; must pair with --tls-cert)\n"
+       << "  --help                       Show this help\n"
+       << "When --tls-cert and --tls-key are configured, the listening port is TLS-only.\n";
     return os.str();
 }
 
@@ -123,7 +126,8 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
         }
 
         if (key == "listen-host" || key == "port" || key == "auth-user" || key == "auth-credential" ||
-            key == "upload-root" || key == "command-timeout-ms" || key == "max-connections") {
+            key == "upload-root" || key == "command-timeout-ms" || key == "max-connections" ||
+            key == "tls-cert" || key == "tls-key") {
             kv[key] = value;
         } else if (key == "command-allow") {
             has_cmd_allow_cli = true;
@@ -171,6 +175,21 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
             return fail("max_connections", "max-connections must be > 0");
         }
         cfg.max_connections = static_cast<size_t>(n);
+    }
+
+    if (auto v = get_scalar("tls-cert", "ACTUATOR_TLS_CERT")) {
+        cfg.tls_cert_file = *v;
+    }
+    if (auto v = get_scalar("tls-key", "ACTUATOR_TLS_KEY")) {
+        cfg.tls_key_file = *v;
+    }
+    const bool has_tls_cert = !cfg.tls_cert_file.empty();
+    const bool has_tls_key = !cfg.tls_key_file.empty();
+    if (has_tls_cert != has_tls_key) {
+        if (!has_tls_cert) {
+            return fail("tls_cert", "tls-cert and tls-key must be both set or both empty");
+        }
+        return fail("tls_key", "tls-cert and tls-key must be both set or both empty");
     }
 
     // command-allow: CLI wins over env if any CLI --command-allow present

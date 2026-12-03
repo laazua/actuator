@@ -94,6 +94,15 @@ int main(int argc, char* argv[]) {
     srv_cfg.port = cfg.port;
     srv_cfg.max_connections = cfg.max_connections;
     srv_cfg.logger = logger;
+    if (!cfg.tls_cert_file.empty()) {
+        srv_cfg.tls.enabled = true;
+        srv_cfg.tls.cert_file = cfg.tls_cert_file;
+        srv_cfg.tls.key_file = cfg.tls_key_file;
+    } else {
+        log_stderr(logp, actuator::log::LogLevel::Warn,
+                   "event=tls_disabled result=warn reason=plaintext_mode code=TLS_NOT_CONFIGURED "
+                   "msg=credentials may be exposed; configure --tls-cert and --tls-key");
+    }
 
     // 6) deps
     auto deps = std::make_shared<actuator::dispatch::ConnectionHandlerDeps>();

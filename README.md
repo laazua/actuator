@@ -30,6 +30,8 @@ cmake --build target/build --target regression
 
 `actuator` 启动 TCP 服务：长度前缀协议 + JSON 命令/通信格式，客户端交互需安全认证；日志输出到 **stderr**，不包含凭据、payload 或其他敏感信息。**无参数运行 `./target/build/bin/actuator` 会因缺少必需配置而 fail-fast（输出非敏感错误，退出码非 0，不启动监听）。**
 
+配置 `--tls-cert` + `--tls-key` 后监听端口为 **TLS-only**（TLS 1.2+，禁用弱协议/压缩/重协商）；未配置时保持明文模式并输出 `event=tls_disabled ... code=TLS_NOT_CONFIGURED` 风险日志。TLS 模式下 `max_write_queue_bytes` 仍是硬上限，计入密文发送队列/wbio/pending plaintext 预算，记录膨胀可能需要运维调大。
+
 ```bash
 # 凭据推荐用环境变量，避免命令行参数泄露（CLI 参数对 ps/历史可见）
 export ACTUATOR_AUTH_CREDENTIAL='s3cret'
@@ -62,6 +64,8 @@ mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
 | `--command-allow <csv>` | `ACTUATOR_COMMAND_ALLOW` | 空（沿用命令层校验语义） | 允许执行的命令 allowlist，可重复/逗号分隔；空元素拒绝；CLI 优先于 env |
 | `--command-timeout-ms <ms>` | `ACTUATOR_COMMAND_TIMEOUT_MS` | `30000` | 命令超时，1-300000 毫秒 |
 | `--max-connections <n>` | `ACTUATOR_MAX_CONNECTIONS` | `1024` | 最大连接数，>0 |
+| `--tls-cert <path>` | `ACTUATOR_TLS_CERT` | 未配置（明文） | 服务端 TLS 证书 PEM；与 `--tls-key` 成对配置后监听端口为 TLS-only |
+| `--tls-key <path>` | `ACTUATOR_TLS_KEY` | 未配置（明文） | 服务端 TLS 私钥 PEM；与 `--tls-cert` 成对配置；错误不回显路径/内容 |
 | `--help` / `-h` | — | — | 打印用法并成功退出，不启动服务 |
 
 ### CLI 与环境变量（`ACTUATOR_*`）规则

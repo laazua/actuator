@@ -22,6 +22,9 @@ endif()
 add_library(actuator_json INTERFACE)
 target_include_directories(actuator_json INTERFACE ${PROJECT_SOURCE_DIR}/third_party)
 
+find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
+find_package(Threads REQUIRED)
+
 add_subdirectory(src)
 enable_testing()
 add_subdirectory(tests)

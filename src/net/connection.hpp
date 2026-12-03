@@ -2,12 +2,16 @@
 
 #include "net/endpoint.hpp"
 #include "net/status.hpp"
+#include "net/tls_session.hpp"
 #include "net/unique_fd.hpp"
 
 #include <any>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -58,6 +62,17 @@ private:
     void advance_write_queue(size_t n);
     void clear_write_queue();
 
+    [[nodiscard]] bool tls_active() const noexcept;
+    [[nodiscard]] bool tls_established() const noexcept;
+    [[nodiscard]] bool tls_has_pending_plaintext() const noexcept;
+    [[nodiscard]] size_t tls_pending_plain_bytes() const noexcept;
+    [[nodiscard]] bool tls_wants_read() const noexcept;
+    [[nodiscard]] bool tls_wants_write() const noexcept;
+    void tls_set_wants(bool want_read, bool want_write) noexcept;
+    void clear_tls_pending_plaintext() noexcept;
+    [[nodiscard]] Status tls_drain_wbio_to_write_queue();
+    [[nodiscard]] Status tls_enqueue_plaintext(std::span<const std::byte> data);
+
     Id id_ = 0;
     UniqueFd fd_;
     PeerEndpoint peer_;
@@ -68,6 +83,12 @@ private:
     std::vector<std::byte> write_queue_;
     size_t write_offset_ = 0;
     size_t max_write_queue_bytes_ = 0;
+
+    std::unique_ptr<TlsSession> tls_;
+    std::deque<std::vector<std::byte>> tls_pending_plaintext_;
+    size_t tls_pending_plain_bytes_ = 0;
+    bool tls_last_want_read_ = false;
+    bool tls_last_want_write_ = false;
 
     bool closing_ = false;
     bool close_notified_ = false;
