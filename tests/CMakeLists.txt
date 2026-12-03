@@ -190,6 +190,15 @@ set_target_properties(upload_dispatcher_test PROPERTIES
 )
 add_test(NAME upload_dispatcher_test COMMAND upload_dispatcher_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
+add_executable(upload_tmp_cleanup_test
+  unit/upload_tmp_cleanup_test.cpp
+)
+target_link_libraries(upload_tmp_cleanup_test PRIVATE actuator_upload actuator_net)
+set_target_properties(upload_tmp_cleanup_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME upload_tmp_cleanup_test COMMAND upload_tmp_cleanup_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
 add_executable(tcp_upload_integration_test
   integration/tcp_upload_integration_test.cpp
 )
@@ -273,6 +282,7 @@ set_tests_properties(
   tcp_command_integration_test
   upload_path_test
   upload_dispatcher_test
+  upload_tmp_cleanup_test
   tcp_upload_integration_test
   stderr_logger_test
   protocol_audit_log_test
@@ -307,6 +317,7 @@ add_custom_target(regression
     tcp_command_integration_test
     upload_path_test
     upload_dispatcher_test
+    upload_tmp_cleanup_test
     tcp_upload_integration_test
     stderr_logger_test
     protocol_audit_log_test

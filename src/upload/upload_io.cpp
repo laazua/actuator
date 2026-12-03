@@ -7,9 +7,11 @@
 
 #include <cerrno>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -221,6 +223,176 @@ UploadIoResult ExecuteUploadIo(const UploadIoTask& task) {
         return DoWriteOrCommit(task);
     } catch (...) {
         return Fail(actuator::protocol::ProtocolErrorCode::InternalError, "exception", "internal_error");
+    }
+}
+
+namespace {
+
+void LogCleanup(actuator::log::Logger* logger, actuator::log::LogLevel level, std::string_view msg) {
+    if (logger != nullptr) {
+        logger->log(level, msg);
+    }
+}
+
+bool IsHexLower(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+bool IsDigit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+}  // namespace
+
+bool IsStaleUploadTmpBasename(std::string_view name) {
+    // Strict: .actupload_<16hex>_<seq>.tmp
+    constexpr std::string_view kPrefix = ".actupload_";
+    constexpr std::string_view kSuffix = ".tmp";
+    constexpr size_t kHexLen = 16;
+    if (name.size() < kPrefix.size() + kHexLen + 2 + kSuffix.size()) {  // '_' + at least 1 digit
+        return false;
+    }
+    if (!name.starts_with(kPrefix)) return false;
+    if (!name.ends_with(kSuffix)) return false;
+
+    const size_t hex_start = kPrefix.size();
+    for (size_t i = 0; i < kHexLen; ++i) {
+        if (!IsHexLower(name[hex_start + i])) return false;
+    }
+    const size_t uscore = hex_start + kHexLen;
+    if (name[uscore] != '_') return false;
+
+    const size_t seq_start = uscore + 1;
+    const size_t seq_end = name.size() - kSuffix.size();
+    if (seq_start >= seq_end) return false;
+    for (size_t i = seq_start; i < seq_end; ++i) {
+        if (!IsDigit(name[i])) return false;
+    }
+    return true;
+}
+
+UploadTmpCleanupSummary CleanupStaleUploadTmpFiles(const std::filesystem::path& upload_root_real,
+                                                   actuator::log::Logger* logger) {
+    UploadTmpCleanupSummary summary;
+    try {
+        LogCleanup(logger, actuator::log::LogLevel::Info, "event=upload_tmp_cleanup_start component=upload");
+
+        const std::string root = upload_root_real.string();
+        UniqueFd root_fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (!root_fd.ok()) {
+            LogCleanup(logger, actuator::log::LogLevel::Warn,
+                       "event=upload_tmp_cleanup_done result=warn scanned=0 matched=0 deleted=0 failed=0 "
+                       "stage=open_root reason=open_failed");
+            return summary;
+        }
+
+        DIR* dir = ::fdopendir(root_fd.fd);
+        if (dir == nullptr) {
+            const int saved = errno;
+            (void)saved;
+            LogCleanup(logger, actuator::log::LogLevel::Warn,
+                       "event=upload_tmp_cleanup_done result=warn scanned=0 matched=0 deleted=0 failed=0 "
+                       "stage=fdopendir reason=fdopendir_failed");
+            return summary;
+        }
+        // fdopendir took ownership of fd
+        root_fd.fd = -1;
+
+        struct DirCloser {
+            DIR* d = nullptr;
+            ~DirCloser() { if (d != nullptr) ::closedir(d); }
+        } dir_closer{dir};
+
+        const int dirfd_val = ::dirfd(dir);
+        if (dirfd_val < 0) {
+            LogCleanup(logger, actuator::log::LogLevel::Warn,
+                       "event=upload_tmp_cleanup_done result=warn scanned=0 matched=0 deleted=0 failed=0 "
+                       "stage=dirfd reason=dirfd_failed");
+            return summary;
+        }
+
+        while (true) {
+            errno = 0;
+            struct dirent* ent = ::readdir(dir);
+            if (ent == nullptr) {
+                if (errno != 0) {
+                    summary.failed++;  // iteration error; best-effort
+                    LogCleanup(logger, actuator::log::LogLevel::Warn,
+                               "event=upload_tmp_cleanup_item result=fail stage=iterate reason=readdir_failed");
+                }
+                break;
+            }
+
+            const std::string_view name(ent->d_name);
+            if (name == "." || name == "..") continue;
+            if (name.find('/') != std::string_view::npos) continue;  // defensive
+
+            ++summary.scanned;
+            if (!IsStaleUploadTmpBasename(name)) {
+                continue;
+            }
+            ++summary.matched;
+
+            struct stat st {};
+            if (::fstatat(dirfd_val, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+                ++summary.failed;
+                LogCleanup(logger, actuator::log::LogLevel::Warn,
+                           "event=upload_tmp_cleanup_item result=fail stage=fstatat reason=fstatat_failed tmp_basename=" +
+                               std::string(name));
+                continue;
+            }
+
+            if (S_ISLNK(st.st_mode)) {
+                ++summary.failed;
+                LogCleanup(logger, actuator::log::LogLevel::Warn,
+                           "event=upload_tmp_cleanup_item result=fail stage=type_check reason=symlink tmp_basename=" +
+                               std::string(name));
+                continue;
+            }
+            if (!S_ISREG(st.st_mode)) {
+                ++summary.failed;
+                LogCleanup(logger, actuator::log::LogLevel::Warn,
+                           "event=upload_tmp_cleanup_item result=fail stage=type_check reason=not_regular tmp_basename=" +
+                               std::string(name));
+                continue;
+            }
+
+            if (::unlinkat(dirfd_val, ent->d_name, 0) != 0) {
+                if (errno == ENOENT) {
+                    ++summary.deleted;  // already gone
+                } else {
+                    ++summary.failed;
+                    LogCleanup(logger, actuator::log::LogLevel::Warn,
+                               "event=upload_tmp_cleanup_item result=fail stage=unlinkat reason=unlink_failed tmp_basename=" +
+                                   std::string(name));
+                }
+                continue;
+            }
+            ++summary.deleted;
+        }
+
+        const std::string done_msg = "event=upload_tmp_cleanup_done result=" +
+                                     std::string(summary.failed == 0 ? "ok" : "warn") +
+                                     " scanned=" + std::to_string(summary.scanned) +
+                                     " matched=" + std::to_string(summary.matched) +
+                                     " deleted=" + std::to_string(summary.deleted) +
+                                     " failed=" + std::to_string(summary.failed);
+        LogCleanup(logger, summary.failed == 0 ? actuator::log::LogLevel::Info : actuator::log::LogLevel::Warn, done_msg);
+        return summary;
+    } catch (const std::exception&) {
+        ++summary.failed;
+        LogCleanup(logger, actuator::log::LogLevel::Error,
+                   "event=upload_tmp_cleanup_done result=error scanned=" + std::to_string(summary.scanned) +
+                       " matched=" + std::to_string(summary.matched) + " deleted=" + std::to_string(summary.deleted) +
+                       " failed=" + std::to_string(summary.failed) + " reason=exception");
+        return summary;
+    } catch (...) {
+        ++summary.failed;
+        LogCleanup(logger, actuator::log::LogLevel::Error,
+                   "event=upload_tmp_cleanup_done result=error scanned=" + std::to_string(summary.scanned) +
+                       " matched=" + std::to_string(summary.matched) + " deleted=" + std::to_string(summary.deleted) +
+                       " failed=" + std::to_string(summary.failed) + " reason=exception");
+        return summary;
     }
 }
 

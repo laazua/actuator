@@ -9,6 +9,7 @@
 #include "upload/upload_config.hpp"
 #include "upload/upload_dispatcher.hpp"
 #include "upload/upload_executor.hpp"
+#include "upload/upload_io.hpp"
 
 #include <pthread.h>
 #include <signal.h>
@@ -83,6 +84,9 @@ int main(int argc, char* argv[]) {
     if (auto uerr = actuator::upload::ValidateUploadConfig(up_cfg)) {
         return fail_config({uerr->field, uerr->message});
     }
+
+    // 4.5) Best-effort cleanup of stale F-007 tmp files in upload_root top-level.
+    (void)actuator::upload::CleanupStaleUploadTmpFiles(*upload_root_real_opt, logp);
 
     // 5) TcpServerConfig
     actuator::net::TcpServerConfig srv_cfg;

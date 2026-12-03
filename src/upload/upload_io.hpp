@@ -1,10 +1,13 @@
 #pragma once
 
+#include "net/logger.hpp"
 #include "protocol/protocol_error.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace actuator::upload {
@@ -43,5 +46,20 @@ struct UploadIoResult {
 };
 
 [[nodiscard]] UploadIoResult ExecuteUploadIo(const UploadIoTask& task);
+
+struct UploadTmpCleanupSummary {
+    size_t scanned = 0;
+    size_t matched = 0;
+    size_t deleted = 0;
+    size_t failed = 0;
+};
+
+// Startup-only best-effort cleanup. Scans upload_root_real top-level only.
+[[nodiscard]] UploadTmpCleanupSummary CleanupStaleUploadTmpFiles(
+    const std::filesystem::path& upload_root_real,
+    actuator::log::Logger* logger = nullptr);
+
+// Strict match for F-007 tmp basename: .actupload_<16hex>_<seq>.tmp
+[[nodiscard]] bool IsStaleUploadTmpBasename(std::string_view name);
 
 }  // namespace actuator::upload
