@@ -28,7 +28,7 @@
 | O-003 | F-005 | 认证失败连接级限流/失败计数，缓解暴力猜测 | done | Evaluator通过 | 仅连接级：未认证期间凭据验证失败累计达阈值(5)时，先回 UNAUTHORIZED 再关闭连接；成功认证清零；格式错误不计；连接间互不影响；日志含 event/conn_id/request_id/code/reason 且不含凭据；单元+集成+全量回归通过 | 见git log | 设计9.4/10通过；代码验收9.6/10通过；ctest 29/29 passed；regression 29/29。连接级阈值常量kMaxAuthFailures=5；响应与普通UNAUTHORIZED一致；锁定响应best-effort。 |
 | O-004 | F-008 | 抽取 SHA-256 到 `src/common`（或等价公共模块），消除 command 对 upload 的私有实现依赖 | done | Evaluator通过 |  | F-008 §12 记录 command->upload PRIVATE 依赖耦合；纯重构，行为不变，全量回归。设计9.6/10通过；代码验收9.8/10通过；ctest 30/30 passed；regression 30/30。见git log。 |
 | O-005 | F-005 | 为认证链路增加 TLS/传输加密支持，避免凭据明文窃听 | todo | Planner->Generator |  | F-005 §10 已知风险；高价值大范围，需独立设计：证书/密钥配置、握手、明文兼容或独立端口策略、错误处理与测试。 |
-| O-006 | F-008 | 收敛 command.exec post-false 后 InFlight 保守残留语义 | todo | Planner->Generator |  | F-008 §12 已知风险；需重设计跨线程状态契约，保证 post-false/conn-gone/close 下 InFlight 确定收敛且无UAF/死锁，并补可控测试。 |
+| O-006 | F-008 | 收敛 command.exec post-false 后 InFlight 保守残留语义 | done | Evaluator通过 |  | F-008 §12 已知风险；已重设计跨线程状态契约：mutex+原子API，worker先CompleteIfInflight(const&)再post；post-false缓存真实CommandResult并收敛，same-fp dedup hit、different-fp CONFLICT、不重执行。设计9.6/10；代码验收9.6/10；ctest 30/30，regression 30/30。见git log。 |
 | O-007 | F-009 | 降低 StderrLogger 同步写阻塞对调用线程影响 | todo | Planner->Generator |  | F-009 §11/§13 已知取舍；低开销方案需评估有界异步队列/可选后端/降级策略；保持 Logger 接口兼容、脱敏与审计契约，不引入无界内存。 |
 | O-008 | F-003,F-004 | 处理 JSON 分配开销与协议 Status 重复等低优先级技术债 | todo | Planner->Generator |  | F-004 §13/F-003 §12；仅在有证据时优化 nlohmann/json 热点或替换策略；Status 重复仅在三处以上/维护收益明确时抽 common；避免大重构。 |
 

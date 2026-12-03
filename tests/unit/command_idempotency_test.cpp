@@ -2,22 +2,21 @@
 
 #include <cassert>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
 using actuator::command::CommandExecConfig;
-using actuator::command::CommandFingerprint;
-using actuator::command::CommandIdempotencyEntry;
-using actuator::command::CommandIdempotencyState;
 using actuator::command::CommandResult;
-using actuator::command::CompleteEntry;
+using actuator::command::CompleteIfInflight;
 using actuator::command::ComputeCommandFingerprint;
 using actuator::command::ConnectionCommandState;
+using actuator::command::DedupAction;
 using actuator::command::FingerprintEqual;
-using actuator::command::RemoveEntry;
-using actuator::command::TouchCompletedLru;
-using actuator::command::TrimCompletedLru;
+using actuator::command::InspectCommandIdempotencyForTest;
+using actuator::command::ResolveOrReserve;
+using actuator::command::RollbackInflightIfMatch;
 using actuator::command::ValidateCommandExecConfig;
 
 CommandResult MakeResult(const std::string& req_id, const std::string& key = "k1") {
@@ -62,109 +61,162 @@ void test_fingerprint() {
     assert(!FingerprintEqual(a, e));
 }
 
-void test_state_transitions_and_lru() {
+void test_resolve_or_reserve_and_complete() {
     ConnectionCommandState st;
     auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
-    auto e1 = std::make_shared<CommandIdempotencyEntry>();
-    e1->key = "k1"; e1->fingerprint = fp; e1->state = CommandIdempotencyState::InFlight;
-    st.entries["k1"] = e1;
-    ++st.inflight_count;
-    assert(st.entries.size() == 1 && st.inflight_count == 1 && st.completed_count == 0);
 
-    CompleteEntry(st, "k1", fp, MakeResult("r1", "k1"), 32);
-    assert(st.inflight_count == 0 && st.completed_count == 1);
-    assert(st.entries["k1"]->state == CommandIdempotencyState::Completed);
-    assert(st.completed_lru.front() == "k1");
+    auto r1 = ResolveOrReserve(st, "k1", fp, 32);
+    assert(r1.action == DedupAction::Reserved);
+    auto s1 = InspectCommandIdempotencyForTest(st, "k1");
+    assert(s1.entries_size == 1 && s1.inflight_count == 1 && s1.completed_count == 0);
+    assert(s1.has_key && s1.key_is_inflight);
 
-    TouchCompletedLru(st, "k1");
-    assert(st.completed_lru.front() == "k1");
+    CompleteIfInflight(st, "k1", fp, MakeResult("r1", "k1"), 32);
+    auto s2 = InspectCommandIdempotencyForTest(st, "k1");
+    assert(s2.inflight_count == 0 && s2.completed_count == 1);
+    assert(s2.key_is_completed);
 
-    // Add completed k2, k3 with max 2 -> oldest trimmed
+    auto hit = ResolveOrReserve(st, "k1", fp, 32);
+    assert(hit.action == DedupAction::Hit);
+    assert(hit.cached_result.request_id == "r1");
+    assert(hit.cached_result.stdout_text == "ok");
+}
+
+void test_complete_if_inflight_idempotent() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+
+    CompleteIfInflight(st, "k1", fp, MakeResult("r1", "k1"), 32);
+    CompleteIfInflight(st, "k1", fp, MakeResult("r2", "k1"), 32); // idempotent, should not overwrite
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(snap.completed_count == 1 && snap.inflight_count == 0);
+    auto hit = ResolveOrReserve(st, "k1", fp, 32);
+    assert(hit.action == DedupAction::Hit);
+    assert(hit.cached_result.request_id == "r1"); // first result preserved
+}
+
+void test_complete_if_inflight_fp_mismatch_noop() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
     auto fp2 = ComputeCommandFingerprint("/bin/echo", {"b"}, 1000);
-    auto e2 = std::make_shared<CommandIdempotencyEntry>();
-    e2->key = "k2"; e2->fingerprint = fp2; e2->state = CommandIdempotencyState::InFlight;
-    st.entries["k2"] = e2; ++st.inflight_count;
-    CompleteEntry(st, "k2", fp2, MakeResult("r2", "k2"), 2);
-    assert(st.completed_count == 2);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+    CompleteIfInflight(st, "k1", fp2, MakeResult("r1", "k1"), 32);
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(snap.key_is_inflight);
+    assert(snap.inflight_count == 1 && snap.completed_count == 0);
+}
 
-    auto fp3 = ComputeCommandFingerprint("/bin/echo", {"c"}, 1000);
-    auto e3 = std::make_shared<CommandIdempotencyEntry>();
-    e3->key = "k3"; e3->fingerprint = fp3; e3->state = CommandIdempotencyState::InFlight;
-    st.entries["k3"] = e3; ++st.inflight_count;
-    CompleteEntry(st, "k3", fp3, MakeResult("r3", "k3"), 2);
-    assert(st.entries.size() == 2);
-    assert(st.completed_count == 2);
-    assert(st.entries.find("k1") == st.entries.end()); // oldest evicted
-    assert(st.entries.find("k2") != st.entries.end());
-    assert(st.entries.find("k3") != st.entries.end());
+void test_rollback_inflight_if_match() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
+    auto fp2 = ComputeCommandFingerprint("/bin/echo", {"b"}, 1000);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+    assert(!RollbackInflightIfMatch(st, "k1", fp2)); // fp mismatch
+    assert(RollbackInflightIfMatch(st, "k1", fp));
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(!snap.has_key);
+    assert(snap.entries_size == 0 && snap.inflight_count == 0);
+}
+
+void test_rollback_does_not_remove_completed() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+    CompleteIfInflight(st, "k1", fp, MakeResult("r1", "k1"), 32);
+    assert(!RollbackInflightIfMatch(st, "k1", fp));
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(snap.key_is_completed);
+    assert(snap.completed_count == 1);
+}
+
+void test_conflict_and_inflight_actions() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
+    auto fp2 = ComputeCommandFingerprint("/bin/echo", {"b"}, 1000);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+
+    auto inflight = ResolveOrReserve(st, "k1", fp, 32);
+    assert(inflight.action == DedupAction::Inflight);
+    auto conflict = ResolveOrReserve(st, "k1", fp2, 32);
+    assert(conflict.action == DedupAction::Conflict);
+
+    CompleteIfInflight(st, "k1", fp, MakeResult("r1", "k1"), 32);
+    auto hit = ResolveOrReserve(st, "k1", fp, 32);
+    assert(hit.action == DedupAction::Hit);
+    auto conflict2 = ResolveOrReserve(st, "k1", fp2, 32);
+    assert(conflict2.action == DedupAction::Conflict);
+}
+
+void test_cache_full_and_lru_trim() {
+    ConnectionCommandState st;
+    auto fp1 = ComputeCommandFingerprint("/bin/echo", {"1"}, 1000);
+    auto fp2 = ComputeCommandFingerprint("/bin/echo", {"2"}, 1000);
+    auto fp3 = ComputeCommandFingerprint("/bin/echo", {"3"}, 1000);
+
+    assert(ResolveOrReserve(st, "k1", fp1, 2).action == DedupAction::Reserved);
+    assert(ResolveOrReserve(st, "k2", fp2, 2).action == DedupAction::Reserved);
+    auto full = ResolveOrReserve(st, "k3", fp3, 2);
+    assert(full.action == DedupAction::CacheFull);
+
+    CompleteIfInflight(st, "k1", fp1, MakeResult("r1", "k1"), 2);
+    // k1 completed, k2 inflight; making room for k3 should evict k1
+    auto r3 = ResolveOrReserve(st, "k3", fp3, 2);
+    assert(r3.action == DedupAction::Reserved);
+    auto s1 = InspectCommandIdempotencyForTest(st, "k1");
+    assert(!s1.has_key); // evicted
+    auto s2 = InspectCommandIdempotencyForTest(st, "k2");
+    assert(s2.key_is_inflight);
+    auto s3 = InspectCommandIdempotencyForTest(st, "k3");
+    assert(s3.key_is_inflight);
 }
 
 void test_trim_does_not_remove_inflight() {
     ConnectionCommandState st;
     auto fp = ComputeCommandFingerprint("/bin/sleep", {"1"}, 1000);
-    auto in1 = std::make_shared<CommandIdempotencyEntry>();
-    in1->key = "i1"; in1->fingerprint = fp; in1->state = CommandIdempotencyState::InFlight;
-    st.entries["i1"] = in1; ++st.inflight_count;
-    auto in2 = std::make_shared<CommandIdempotencyEntry>();
-    in2->key = "i2"; in2->fingerprint = fp; in2->state = CommandIdempotencyState::InFlight;
-    st.entries["i2"] = in2; ++st.inflight_count;
-
-    TrimCompletedLru(st, 1); // no completed to evict
-    assert(st.entries.size() == 2);
-    assert(st.inflight_count == 2);
+    assert(ResolveOrReserve(st, "i1", fp, 1).action == DedupAction::Reserved);
+    // cache full because only inflight exists
+    auto fp2 = ComputeCommandFingerprint("/bin/sleep", {"2"}, 1000);
+    auto r = ResolveOrReserve(st, "i2", fp2, 1);
+    assert(r.action == DedupAction::CacheFull);
+    auto s = InspectCommandIdempotencyForTest(st, "i1");
+    assert(s.entries_size == 1 && s.inflight_count == 1);
 }
 
-void test_cache_full_semantics() {
-    ConnectionCommandState st;
-    auto fp = ComputeCommandFingerprint("/bin/echo", {"x"}, 1000);
-    // Fill with 2 in-flight, max=2 -> cache full, no completed to evict
-    auto i1 = std::make_shared<CommandIdempotencyEntry>();
-    i1->key = "i1"; i1->fingerprint = fp; i1->state = CommandIdempotencyState::InFlight;
-    st.entries["i1"] = i1; ++st.inflight_count;
-    auto i2 = std::make_shared<CommandIdempotencyEntry>();
-    i2->key = "i2"; i2->fingerprint = fp; i2->state = CommandIdempotencyState::InFlight;
-    st.entries["i2"] = i2; ++st.inflight_count;
-
-    const size_t max_entries = 2;
-    // simulate miss handling
-    if (st.entries.size() >= max_entries) {
-        TrimCompletedLru(st, max_entries - 1);
-    }
-    assert(st.entries.size() >= max_entries); // still full, no completed
-
-    // now complete one -> makes room after trim
-    CompleteEntry(st, "i1", fp, MakeResult("r1", "i1"), 2);
-    assert(st.completed_count == 1 && st.inflight_count == 1);
-    // trim to make room for new miss (max-1=1)
-    TrimCompletedLru(st, 1);
-    assert(st.entries.size() == 1); // evicted completed i1
-    assert(st.inflight_count == 1);
-}
-
-void test_submit_fail_rollback() {
-    ConnectionCommandState st;
-    auto fp = ComputeCommandFingerprint("/bin/echo", {"x"}, 1000);
-    auto e = std::make_shared<CommandIdempotencyEntry>();
-    e->key = "k"; e->fingerprint = fp; e->state = CommandIdempotencyState::InFlight;
-    st.entries["k"] = e; ++st.inflight_count;
-    RemoveEntry(st, "k");
-    assert(st.entries.empty());
-    assert(st.inflight_count == 0);
-    assert(st.completed_count == 0);
-}
-
-void test_complete_only_matching_inflight() {
+void test_inspect_for_test_snapshot() {
     ConnectionCommandState st;
     auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
-    auto fp2 = ComputeCommandFingerprint("/bin/echo", {"b"}, 1000);
-    auto e = std::make_shared<CommandIdempotencyEntry>();
-    e->key = "k"; e->fingerprint = fp; e->state = CommandIdempotencyState::InFlight;
-    st.entries["k"] = e; ++st.inflight_count;
-    CompleteEntry(st, "k", fp2, MakeResult("r1", "k"), 32); // fp mismatch
-    assert(st.entries["k"]->state == CommandIdempotencyState::InFlight);
-    assert(st.inflight_count == 1);
-    CompleteEntry(st, "k", fp, MakeResult("r1", "k"), 32);
-    assert(st.entries["k"]->state == CommandIdempotencyState::Completed);
+    auto empty = InspectCommandIdempotencyForTest(st, "missing");
+    assert(empty.entries_size == 0 && !empty.has_key);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(snap.has_key && snap.key_is_inflight && !snap.key_is_completed);
+    assert(snap.entries_size == 1 && snap.inflight_count == 1 && snap.completed_count == 0);
+}
+
+void test_concurrent_complete_and_resolve_smoke() {
+    ConnectionCommandState st;
+    auto fp = ComputeCommandFingerprint("/bin/echo", {"a"}, 1000);
+    assert(ResolveOrReserve(st, "k1", fp, 32).action == DedupAction::Reserved);
+
+    std::thread t1([&] {
+        for (int i = 0; i < 200; ++i) {
+            CompleteIfInflight(st, "k1", fp, MakeResult("r" + std::to_string(i), "k1"), 32);
+        }
+    });
+    std::thread t2([&] {
+        for (int i = 0; i < 200; ++i) {
+            auto r = ResolveOrReserve(st, "k1", fp, 32);
+            assert(r.action == DedupAction::Inflight || r.action == DedupAction::Hit);
+        }
+    });
+    t1.join();
+    t2.join();
+    auto snap = InspectCommandIdempotencyForTest(st, "k1");
+    assert(snap.key_is_completed);
+    assert(snap.inflight_count == 0);
+    assert(snap.completed_count == 1);
+    assert(snap.entries_size == 1);
 }
 
 }  // namespace
@@ -172,10 +224,15 @@ void test_complete_only_matching_inflight() {
 int main() {
     test_config_validation();
     test_fingerprint();
-    test_state_transitions_and_lru();
+    test_resolve_or_reserve_and_complete();
+    test_complete_if_inflight_idempotent();
+    test_complete_if_inflight_fp_mismatch_noop();
+    test_rollback_inflight_if_match();
+    test_rollback_does_not_remove_completed();
+    test_conflict_and_inflight_actions();
+    test_cache_full_and_lru_trim();
     test_trim_does_not_remove_inflight();
-    test_cache_full_semantics();
-    test_submit_fail_rollback();
-    test_complete_only_matching_inflight();
+    test_inspect_for_test_snapshot();
+    test_concurrent_complete_and_resolve_smoke();
     return 0;
 }

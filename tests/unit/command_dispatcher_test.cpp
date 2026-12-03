@@ -19,7 +19,11 @@ using actuator::command::CommandDispatchResult;
 using actuator::command::CommandDispatcher;
 using actuator::command::CommandExecConfig;
 using actuator::command::CommandExecutor;
+using actuator::command::CompleteIfInflight;
 using actuator::command::ConnectionCommandState;
+using actuator::command::DedupAction;
+using actuator::command::InspectCommandIdempotencyForTest;
+using actuator::command::ResolveOrReserve;
 using actuator::net::TcpServer;
 using actuator::net::TcpServerConfig;
 using actuator::protocol::ProtocolCodec;
@@ -30,8 +34,14 @@ class CaptureLogger : public actuator::log::Logger {
 public:
     void log(actuator::log::LogLevel level, std::string_view message) override {
         (void)level;
+        std::lock_guard<std::mutex> lk(mu);
         lines.emplace_back(message);
     }
+    std::vector<std::string> snapshot() const {
+        std::lock_guard<std::mutex> lk(mu);
+        return lines;
+    }
+    mutable std::mutex mu;
     std::vector<std::string> lines;
 };
 
@@ -42,6 +52,15 @@ Request MakeReq(const std::string& id, nlohmann::json payload) {
     r.type = "command.exec";
     r.payload = std::move(payload);
     return r;
+}
+
+bool WaitUntil(const std::function<bool()>& pred, int timeout_ms = 3000) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return pred();
 }
 
 void test_reject_missing_command() {
@@ -141,10 +160,12 @@ void test_policy_reject_forbidden_no_side_effect() {
     assert(r.immediate_response.code == ProtocolErrorCode::Forbidden);
     assert(r.immediate_response.error.has_value());
     assert((*r.immediate_response.error).value("reason", std::string{}) == "command_not_allowed");
-    assert(state->entries.empty()); // no dedup side effect
+    auto snap = InspectCommandIdempotencyForTest(*state, "k1");
+    assert(!snap.has_key);
+    assert(snap.entries_size == 0);
 
     bool saw_policy = false;
-    for (const auto& l : log.lines) {
+    for (const auto& l : log.snapshot()) {
         if (l.find("command_exec_policy_reject") != std::string::npos) saw_policy = true;
         assert(l.find("idempotency_key=k1") == std::string::npos);
         assert(l.find("/bin/true") == std::string::npos); // command not logged
@@ -162,8 +183,6 @@ void test_policy_allow_exact_match() {
     CommandDispatcher disp(server, exec, codec, ecfg);
     auto state = std::make_shared<ConnectionCommandState>();
     auto r = disp.Dispatch(MakeReq("r1", nlohmann::json{{"command","/bin/true"}}), 1, -1, state);
-    // async or immediate busy not expected here; should be submitted
-    assert(r.async_started || (r.has_immediate && r.immediate_response.code == ProtocolErrorCode::Busy) == false);
     assert(r.async_started);
 }
 
@@ -175,14 +194,17 @@ void test_dedup_conflict_same_key_different_request() {
     ProtocolCodec codec;
     CommandDispatcher disp(server, exec, codec, ecfg);
     auto state = std::make_shared<ConnectionCommandState>();
+
     auto fp = actuator::command::ComputeCommandFingerprint("/bin/echo", {"a"}, ecfg.default_timeout_ms);
-    auto e = std::make_shared<actuator::command::CommandIdempotencyEntry>();
-    e->key = "k1"; e->fingerprint = fp; e->state = actuator::command::CommandIdempotencyState::Completed;
-    e->completed_result = actuator::command::CommandResult{};
-    e->completed_result.ok = true; e->completed_result.code = ProtocolErrorCode::Ok;
-    e->completed_result.request_id = "old"; e->completed_result.idempotency_key = "k1";
-    state->entries["k1"] = e; state->completed_count = 1; state->completed_lru.push_front("k1");
-    state->completed_lru_index["k1"] = state->completed_lru.begin();
+    auto rr = ResolveOrReserve(*state, "k1", fp, ecfg.max_idempotency_entries_per_conn);
+    assert(rr.action == DedupAction::Reserved);
+    actuator::command::CommandResult completed;
+    completed.ok = true;
+    completed.code = ProtocolErrorCode::Ok;
+    completed.request_id = "old";
+    completed.conn_id = 1;
+    completed.idempotency_key = "k1";
+    CompleteIfInflight(*state, "k1", fp, completed, ecfg.max_idempotency_entries_per_conn);
 
     auto r = disp.Dispatch(MakeReq("r2", nlohmann::json{{"command","/bin/echo"},{"args",{"b"}},{"idempotency_key","k1"}}),
                            1, -1, state);
@@ -199,18 +221,19 @@ void test_dedup_hit_returns_cached_result() {
     ProtocolCodec codec;
     CommandDispatcher disp(server, exec, codec, ecfg);
     auto state = std::make_shared<ConnectionCommandState>();
+
     auto fp = actuator::command::ComputeCommandFingerprint("/bin/echo", {"a"}, ecfg.default_timeout_ms);
-    auto e = std::make_shared<actuator::command::CommandIdempotencyEntry>();
-    e->key = "k1"; e->fingerprint = fp; e->state = actuator::command::CommandIdempotencyState::Completed;
-    e->completed_result.ok = true;
-    e->completed_result.code = ProtocolErrorCode::Ok;
-    e->completed_result.exit_code = 7;
-    e->completed_result.stdout_text = "cached";
-    e->completed_result.request_id = "old";
-    e->completed_result.conn_id = 1;
-    e->completed_result.idempotency_key = "k1";
-    state->entries["k1"] = e; state->completed_count = 1; state->completed_lru.push_front("k1");
-    state->completed_lru_index["k1"] = state->completed_lru.begin();
+    auto rr = ResolveOrReserve(*state, "k1", fp, ecfg.max_idempotency_entries_per_conn);
+    assert(rr.action == DedupAction::Reserved);
+    actuator::command::CommandResult completed;
+    completed.ok = true;
+    completed.code = ProtocolErrorCode::Ok;
+    completed.exit_code = 7;
+    completed.stdout_text = "cached";
+    completed.request_id = "old";
+    completed.conn_id = 1;
+    completed.idempotency_key = "k1";
+    CompleteIfInflight(*state, "k1", fp, completed, ecfg.max_idempotency_entries_per_conn);
 
     auto r = disp.Dispatch(MakeReq("new-id", nlohmann::json{{"command","/bin/echo"},{"args",{"a"}},{"idempotency_key","k1"}}),
                            1, -1, state);
@@ -230,10 +253,10 @@ void test_dedup_inflight_same_fp_busy() {
     ProtocolCodec codec;
     CommandDispatcher disp(server, exec, codec, ecfg);
     auto state = std::make_shared<ConnectionCommandState>();
+
     auto fp = actuator::command::ComputeCommandFingerprint("/bin/echo", {"a"}, ecfg.default_timeout_ms);
-    auto e = std::make_shared<actuator::command::CommandIdempotencyEntry>();
-    e->key = "k1"; e->fingerprint = fp; e->state = actuator::command::CommandIdempotencyState::InFlight;
-    state->entries["k1"] = e; state->inflight_count = 1;
+    auto rr = ResolveOrReserve(*state, "k1", fp, ecfg.max_idempotency_entries_per_conn);
+    assert(rr.action == DedupAction::Reserved);
 
     auto r = disp.Dispatch(MakeReq("r2", nlohmann::json{{"command","/bin/echo"},{"args",{"a"}},{"idempotency_key","k1"}}),
                            1, -1, state);
@@ -251,10 +274,10 @@ void test_dedup_cache_full_returns_busy() {
     ProtocolCodec codec;
     CommandDispatcher disp(server, exec, codec, ecfg);
     auto state = std::make_shared<ConnectionCommandState>();
+
     auto fp = actuator::command::ComputeCommandFingerprint("/bin/sleep", {"10"}, 1000);
-    auto e = std::make_shared<actuator::command::CommandIdempotencyEntry>();
-    e->key = "busy"; e->fingerprint = fp; e->state = actuator::command::CommandIdempotencyState::InFlight;
-    state->entries["busy"] = e; state->inflight_count = 1;
+    auto rr = ResolveOrReserve(*state, "busy", fp, ecfg.max_idempotency_entries_per_conn);
+    assert(rr.action == DedupAction::Reserved);
 
     auto r = disp.Dispatch(MakeReq("r2", nlohmann::json{{"command","/bin/echo"},{"args",{"x"}},{"idempotency_key","new"},{"timeout_ms",1000}}),
                            1, -1, state);
@@ -283,7 +306,87 @@ void test_dedup_submit_fail_rolls_back_inflight() {
     auto r = disp.Dispatch(MakeReq("r1", nlohmann::json{{"command","/bin/true"},{"idempotency_key","k1"}}), 1, -1, state);
     assert(r.has_immediate);
     assert(r.immediate_response.code == ProtocolErrorCode::Busy);
-    assert(state->entries.find("k1") == state->entries.end()); // rolled back
+    auto snap = InspectCommandIdempotencyForTest(*state, "k1");
+    assert(!snap.has_key); // rolled back
+    exec.stop();
+}
+
+void test_post_false_converges_to_completed() {
+    TcpServerConfig scfg; scfg.bind_address = "127.0.0.1"; scfg.port = 0;
+    TcpServer server(scfg);
+    CommandExecConfig ecfg;
+    CommandExecutor exec(ecfg);
+    ProtocolCodec codec;
+    CaptureLogger log;
+    CommandDispatcher disp(server, exec, codec, ecfg, &log);
+    auto state = std::make_shared<ConnectionCommandState>();
+
+    server.set_fail_post_for_test(true);
+    auto r = disp.Dispatch(MakeReq("r1", nlohmann::json{{"command","/bin/true"},{"idempotency_key","kpf"}}), 1, -1, state);
+    assert(r.async_started);
+
+    const bool converged = WaitUntil([&] {
+        auto snap = InspectCommandIdempotencyForTest(*state, "kpf");
+        return snap.key_is_completed && snap.inflight_count == 0;
+    }, 3000);
+    assert(converged);
+
+    const bool saw_drop = WaitUntil([&] {
+        for (const auto& l : log.snapshot()) {
+            if (l.find("command_exec_drop") != std::string::npos &&
+                l.find("reason=post_rejected") != std::string::npos) return true;
+        }
+        return false;
+    }, 2000);
+    assert(saw_drop);
+
+    server.set_fail_post_for_test(false);
+    exec.stop();
+}
+
+void test_post_false_same_key_same_fp_hits_cached() {
+    TcpServerConfig scfg; scfg.bind_address = "127.0.0.1"; scfg.port = 0;
+    TcpServer server(scfg);
+    CommandExecConfig ecfg;
+    CommandExecutor exec(ecfg);
+    ProtocolCodec codec;
+    CommandDispatcher disp(server, exec, codec, ecfg);
+    auto state = std::make_shared<ConnectionCommandState>();
+
+    server.set_fail_post_for_test(true);
+    auto r1 = disp.Dispatch(MakeReq("r1", nlohmann::json{{"command","/bin/true"},{"idempotency_key","kpf"}}), 1, -1, state);
+    assert(r1.async_started);
+    assert(WaitUntil([&] { return InspectCommandIdempotencyForTest(*state, "kpf").key_is_completed; }, 3000));
+
+    server.set_fail_post_for_test(false);
+    auto r2 = disp.Dispatch(MakeReq("r2", nlohmann::json{{"command","/bin/true"},{"idempotency_key","kpf"}}), 1, -1, state);
+    assert(r2.has_immediate);
+    assert(r2.immediate_response.ok);
+    assert(r2.immediate_response.code == ProtocolErrorCode::Ok);
+    assert(r2.immediate_response.id == "r2"); // current request id
+    assert(r2.immediate_response.data.value("exit_code", -1) == 0);
+    exec.stop();
+}
+
+void test_post_false_same_key_different_fp_conflict() {
+    TcpServerConfig scfg; scfg.bind_address = "127.0.0.1"; scfg.port = 0;
+    TcpServer server(scfg);
+    CommandExecConfig ecfg;
+    CommandExecutor exec(ecfg);
+    ProtocolCodec codec;
+    CommandDispatcher disp(server, exec, codec, ecfg);
+    auto state = std::make_shared<ConnectionCommandState>();
+
+    server.set_fail_post_for_test(true);
+    auto r1 = disp.Dispatch(MakeReq("r1", nlohmann::json{{"command","/bin/true"},{"idempotency_key","kpf"}}), 1, -1, state);
+    assert(r1.async_started);
+    assert(WaitUntil([&] { return InspectCommandIdempotencyForTest(*state, "kpf").key_is_completed; }, 3000));
+
+    server.set_fail_post_for_test(false);
+    auto r2 = disp.Dispatch(MakeReq("r2", nlohmann::json{{"command","/bin/echo"},{"args",{"different"}},{"idempotency_key","kpf"}}), 1, -1, state);
+    assert(r2.has_immediate);
+    assert(r2.immediate_response.code == ProtocolErrorCode::Conflict);
+    assert((*r2.immediate_response.error).value("reason", std::string{}) == "idempotency_conflict");
     exec.stop();
 }
 
@@ -303,5 +406,8 @@ int main() {
     test_dedup_inflight_same_fp_busy();
     test_dedup_cache_full_returns_busy();
     test_dedup_submit_fail_rolls_back_inflight();
+    test_post_false_converges_to_completed();
+    test_post_false_same_key_same_fp_hits_cached();
+    test_post_false_same_key_different_fp_conflict();
     return 0;
 }

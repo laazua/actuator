@@ -482,21 +482,82 @@ void test_command_exec_completion_post_false_converges() {
     int fd = connect_to(ts.port());
     login(fd);
 
+    std::string tmp = "/tmp/opencode/cmd_postfalse_" + std::to_string(::getpid()) + "_" +
+                      std::to_string(::time(nullptr)) + ".txt";
+    std::filesystem::remove(tmp);
+    std::string payload = std::string(R"({"command":"/bin/sh","args":["-c","echo x >> )") + tmp +
+                          R"("],"idempotency_key":"kpf"}})";
+    std::string req1 = std::string(R"({"v":1,"id":"pf1","type":"command.exec","payload":)") + payload;
+
     ts.server->set_fail_post_for_test(true);
-    send_frame(fd, R"({"v":1,"id":"pf1","type":"command.exec","payload":{"command":"/bin/true","idempotency_key":"kpf"}})");
-    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let worker finish and post fail
+    send_frame(fd, req1);
 
-    // While connection alive and post failing, in-flight remains conservatively.
+    // Poll deadline: wait for command execution side effect (execution completed) before checking convergence.
+    const auto exec_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool executed = false;
+    while (std::chrono::steady_clock::now() < exec_deadline) {
+        std::ifstream in(tmp);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        int lines = 0;
+        for (char c : content) if (c == '\n') ++lines;
+        if (lines >= 1) { executed = true; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    }
+    assert(executed);
+
     ts.server->set_fail_post_for_test(false);
-    DecodedResponse r2;
-    send_request_and_get_response(fd, R"({"v":1,"id":"pf2","type":"command.exec","payload":{"command":"/bin/true","idempotency_key":"kpf"}})", r2, 3000);
-    assert(!r2.ok);
-    // post-false kept InFlight: same key same fp -> BUSY inflight (conservative contract)
-    assert(r2.code == "BUSY");
-    assert(r2.has_error);
-    assert(r2.error.value("reason", std::string{}) == "idempotency_inflight");
 
-    ::close(fd); // connection close releases state
+    // Poll for convergence: same key+fp should eventually return dedup hit (not BUSY inflight).
+    DecodedResponse hit;
+    bool converged = false;
+    const auto conv_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < conv_deadline) {
+        std::string req = std::string(R"({"v":1,"id":"pf-hit","type":"command.exec","payload":)") + payload;
+        send_request_and_get_response(fd, req, hit, 2000);
+        if (hit.ok && hit.code == "OK") { converged = true; break; }
+        // if still BUSY/inflight, keep polling
+        if (hit.code == "BUSY" && hit.has_error &&
+            hit.error.value("reason", std::string{}) == "idempotency_inflight") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+        break; // unexpected response
+    }
+    assert(converged);
+    assert(hit.id == "pf-hit"); // response id is current request
+    assert(hit.data.value("exit_code", -1) == 0);
+    assert(hit.data.value("timed_out", true) == false);
+    assert(hit.data.value("idempotency_key", std::string{}) == "kpf");
+
+    // No duplicate side effect
+    {
+        std::ifstream in(tmp);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        int lines = 0;
+        for (char c : content) if (c == '\n') ++lines;
+        assert(lines == 1);
+    }
+
+    // Same key, different fp -> CONFLICT
+    DecodedResponse conflict;
+    send_request_and_get_response(fd,
+        R"({"v":1,"id":"pf-cf","type":"command.exec","payload":{"command":"/bin/echo","args":["different"],"idempotency_key":"kpf"}})",
+        conflict, 3000);
+    assert(!conflict.ok);
+    assert(conflict.code == "CONFLICT");
+    assert(conflict.has_error);
+    assert(conflict.error.value("reason", std::string{}) == "idempotency_conflict");
+
+    // Connection still healthy after close/reconnect
+    ::close(fd);
+    fd = connect_to(ts.port());
+    login(fd);
+    DecodedResponse ok;
+    send_request_and_get_response(fd, R"({"v":1,"id":"pf-ok","type":"command.exec","payload":{"command":"/bin/true"}})", ok, 3000);
+    assert(ok.ok && ok.code == "OK");
+
+    std::filesystem::remove(tmp);
+    ::close(fd);
     ts.stop();
 }
 

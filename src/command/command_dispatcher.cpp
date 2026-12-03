@@ -330,63 +330,44 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
         return out;
     }
 
-    // F-008 dedup lookup (poll-thread only)
+    // F-008 dedup lookup/reserve (atomic under state.mu)
     CommandFingerprint fp{};
     bool dedup_enabled = idempotency_key_present && cmd_state != nullptr;
     if (dedup_enabled) {
         fp = ComputeCommandFingerprint(command, args, timeout_ms);
-        auto it = cmd_state->entries.find(*idempotency_key);
-        if (it != cmd_state->entries.end() && it->second) {
-            const auto& entry = *it->second;
-            if (entry.state == CommandIdempotencyState::Completed) {
-                if (FingerprintEqual(entry.fingerprint, fp)) {
-                    TouchCompletedLru(*cmd_state, *idempotency_key);
-                    Log(logger_, actuator::log::LogLevel::Info,
-                        "event=command_exec_dedup_hit conn_id=" + std::to_string(conn_id) +
-                            " request_id=" + SafeId(req_id) +
-                            " code=" + std::string(actuator::protocol::ErrorCodeString(entry.completed_result.code)) +
-                            " idempotency_key_present=true");
-                    out.has_immediate = true;
-                    out.immediate_response = ResponseWithRequestId(ResultToResponse(entry.completed_result), req_id);
-                    return out;
-                }
-                Log(logger_, actuator::log::LogLevel::Warn,
-                    "event=command_exec_conflict conn_id=" + std::to_string(conn_id) +
-                        " request_id=" + SafeId(req_id) +
-                        " code=CONFLICT reason=idempotency_conflict idempotency_key_present=true");
-                out.has_immediate = true;
-                out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Conflict, "conflict", {},
-                                                       "idempotency_conflict");
-                return out;
-            }
-            if (entry.state == CommandIdempotencyState::InFlight) {
-                if (FingerprintEqual(entry.fingerprint, fp)) {
-                    Log(logger_, actuator::log::LogLevel::Warn,
-                        "event=command_exec_inflight conn_id=" + std::to_string(conn_id) +
-                            " request_id=" + SafeId(req_id) +
-                            " code=BUSY reason=idempotency_inflight idempotency_key_present=true");
-                    out.has_immediate = true;
-                    out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Busy, "server busy", {},
-                                                           "idempotency_inflight");
-                    return out;
-                }
-                Log(logger_, actuator::log::LogLevel::Warn,
-                    "event=command_exec_conflict conn_id=" + std::to_string(conn_id) +
-                        " request_id=" + SafeId(req_id) +
-                        " code=CONFLICT reason=idempotency_conflict idempotency_key_present=true");
-                out.has_immediate = true;
-                out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Conflict, "conflict", {},
-                                                       "idempotency_conflict");
-                return out;
-            }
+        const auto dr = ResolveOrReserve(*cmd_state, *idempotency_key, fp,
+                                         cfg_.max_idempotency_entries_per_conn);
+        if (dr.action == DedupAction::Hit) {
+            Log(logger_, actuator::log::LogLevel::Info,
+                "event=command_exec_dedup_hit conn_id=" + std::to_string(conn_id) +
+                    " request_id=" + SafeId(req_id) +
+                    " code=" + std::string(actuator::protocol::ErrorCodeString(dr.cached_result.code)) +
+                    " idempotency_key_present=true");
+            out.has_immediate = true;
+            out.immediate_response = ResponseWithRequestId(ResultToResponse(dr.cached_result), req_id);
+            return out;
         }
-
-        // miss: ensure capacity for one new InFlight
-        const size_t max_entries = cfg_.max_idempotency_entries_per_conn;
-        if (cmd_state->entries.size() >= max_entries) {
-            TrimCompletedLru(*cmd_state, max_entries > 0 ? max_entries - 1 : 0);
+        if (dr.action == DedupAction::Conflict) {
+            Log(logger_, actuator::log::LogLevel::Warn,
+                "event=command_exec_conflict conn_id=" + std::to_string(conn_id) +
+                    " request_id=" + SafeId(req_id) +
+                    " code=CONFLICT reason=idempotency_conflict idempotency_key_present=true");
+            out.has_immediate = true;
+            out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Conflict, "conflict", {},
+                                                   "idempotency_conflict");
+            return out;
         }
-        if (cmd_state->entries.size() >= max_entries) {
+        if (dr.action == DedupAction::Inflight) {
+            Log(logger_, actuator::log::LogLevel::Warn,
+                "event=command_exec_inflight conn_id=" + std::to_string(conn_id) +
+                    " request_id=" + SafeId(req_id) +
+                    " code=BUSY reason=idempotency_inflight idempotency_key_present=true");
+            out.has_immediate = true;
+            out.immediate_response = MakeErrorResp(req_id, ProtocolErrorCode::Busy, "server busy", {},
+                                                   "idempotency_inflight");
+            return out;
+        }
+        if (dr.action == DedupAction::CacheFull) {
             Log(logger_, actuator::log::LogLevel::Warn,
                 "event=command_exec_dedup_reject conn_id=" + std::to_string(conn_id) +
                     " request_id=" + SafeId(req_id) +
@@ -396,13 +377,7 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
                                                    "idempotency_cache_full");
             return out;
         }
-
-        auto entry = std::make_shared<CommandIdempotencyEntry>();
-        entry->key = *idempotency_key;
-        entry->fingerprint = fp;
-        entry->state = CommandIdempotencyState::InFlight;
-        cmd_state->entries.emplace(*idempotency_key, entry);
-        ++cmd_state->inflight_count;
+        // Reserved: continue to submit
     }
 
     CommandRequest creq;
@@ -443,15 +418,21 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
                     " duration_ms=" + std::to_string(result.duration_ms) +
                     " code=" + std::string(actuator::protocol::ErrorCodeString(result.code)));
 
+            // O-006: converge dedup state before post. CompleteIfInflight takes const ref and copies
+            // under lock; result remains valid for post capture below (no move-before-copy).
+            if (cmd_state && !dedup_key.empty()) {
+                CompleteIfInflight(*cmd_state, dedup_key, dedup_fp, result, max_entries);
+            }
+
             const std::string req_id_str = result.request_id;
             const uint64_t cid = result.conn_id;
             const ProtocolErrorCode code = result.code;
             const bool posted = server_.post(
                 [this, conn_fd, cmd_state, dedup_key, dedup_fp, max_entries, result = std::move(result),
                  req_id_str, cid, code]() mutable {
-                    // Poll-thread only: converge idempotency state before send/discard.
+                    // Poll-thread safeguard: idempotent no-op if worker already converged.
                     if (cmd_state && !dedup_key.empty()) {
-                        CompleteEntry(*cmd_state, dedup_key, dedup_fp, result, max_entries);
+                        CompleteIfInflight(*cmd_state, dedup_key, dedup_fp, result, max_entries);
                     }
 
                     auto* conn = server_.find_connection(conn_fd);
@@ -490,21 +471,16 @@ CommandDispatchResult CommandDispatcher::Dispatch(const actuator::protocol::Requ
 
             if (!posted) {
                 Log(logger_, actuator::log::LogLevel::Warn,
-                    "event=command_exec_drop conn_id=" + std::to_string(result.conn_id) +
-                        " request_id=" + SafeId(result.request_id) + " reason=post_rejected code=" +
+                    "event=command_exec_drop conn_id=" + std::to_string(cid) +
+                        " request_id=" + SafeId(req_id_str) + " reason=post_rejected code=" +
                         std::string(actuator::protocol::ErrorCodeString(code)));
-                // F-008: no state mutation on worker thread; InFlight retained until connection close.
+                // O-006: state already converged by CompleteIfInflight above; response delivery failed.
             }
         });
 
     if (!submitted) {
         if (dedup_enabled && cmd_state) {
-            auto it = cmd_state->entries.find(*idempotency_key);
-            if (it != cmd_state->entries.end() && it->second &&
-                it->second->state == CommandIdempotencyState::InFlight &&
-                FingerprintEqual(it->second->fingerprint, fp)) {
-                RemoveEntry(*cmd_state, *idempotency_key);
-            }
+            (void)RollbackInflightIfMatch(*cmd_state, *idempotency_key, fp);
         }
         Log(logger_, actuator::log::LogLevel::Warn,
             "event=command_exec_busy conn_id=" + std::to_string(conn_id) +
