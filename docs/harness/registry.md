@@ -33,7 +33,7 @@
 | O-008 | F-003,F-004 | 处理 JSON 分配开销与协议 Status 重复等低优先级技术债 | todo | Planner->Generator |  | F-004 §13/F-003 §12；仅在有证据时优化 nlohmann/json 热点或替换策略；Status 重复仅在三处以上/维护收益明确时抽 common；避免大重构。 |
 | O-009 | O-005,F-005 | mTLS 客户端证书认证（最小可用）：CA验证、`tls-client-auth=required`免`auth.login`、兼容旧模式 | done | Evaluator通过 |  |  | 设计9.2/10通过；代码验收8.8/10后补强缺证书/不受信证书集成断言，复审9.2/10通过。最小可用mTLS：CA验证、off|required(默认off)、required握手验证通过免auth.login、旧密码兼容；日志脱敏无证书原文/凭据。ctest 34/34，regression 34/34。见git log。 |
 | O-010 | O-009,F-005 | mTLS required(CA验证)模式允许省略用户名/密码配置，禁用密码认证；旧模式仍必填 | done | Evaluator通过 |  |  | 设计9.4/10通过；代码验收9.5/10通过。mTLS required+完整TLS时auth-user/auth-credential可同时省略，password_auth disabled；auth.login返回固定FORBIDDEN(无oracle、不计O-003、不降级)；off/明文仍必填。ctest 34/34，regression 34/34。见git log。 |
-| O-011 | O-005,O-009 | 新增CLI子命令生成运行所需证书（CA/服务端/客户端） | todo | Planner |  |  | 规划中：通过 `actuator certs ...` 子命令生成mTLS/TLS运行证书；使用OpenSSL库，不依赖外部openssl CLI；默认不覆盖、私钥0600、参数可控。待确认命令形态/输出/范围后进入设计。 |
+| O-011 | O-005,O-009 | 新增CLI子命令生成运行所需证书（CA/服务端/客户端） | doing | Planner完成->Generator设计 |  |  | 已确认：多节点/单客户端场景纳入。`certs generate`生成CA+server+client；`certs server`复用已有CA为节点签发server证书；OpenSSL库实现，默认不覆盖，私钥0600。 |
 
 ## 状态说明
 - `todo`: 已登记未开始
