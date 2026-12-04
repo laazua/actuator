@@ -17,6 +17,15 @@ target_include_directories(actuator_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(actuator_net PUBLIC cxx_std_20)
 target_link_libraries(actuator_net PUBLIC actuator_tls)
 
+add_library(actuator_certs
+  certs/certs_cli.cpp
+  certs/cert_generator.cpp
+  certs/cert_files.cpp
+)
+target_include_directories(actuator_certs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(actuator_certs PUBLIC cxx_std_20)
+target_link_libraries(actuator_certs PUBLIC OpenSSL::Crypto OpenSSL::SSL)
+
 add_library(actuator_log
   log/stderr_logger.cpp
 )
@@ -103,6 +112,7 @@ add_executable(actuator
 
 target_link_libraries(actuator PRIVATE
   actuator_app
+  actuator_certs
   actuator_dispatch
   actuator_log
   actuator_command

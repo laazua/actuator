@@ -259,6 +259,26 @@ set_target_properties(app_smoke_integration_test PROPERTIES
 )
 add_test(NAME app_smoke_integration_test COMMAND app_smoke_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
+add_executable(certs_generate_test
+  unit/certs_generate_test.cpp
+)
+target_link_libraries(certs_generate_test PRIVATE actuator_certs OpenSSL::SSL OpenSSL::Crypto)
+set_target_properties(certs_generate_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME certs_generate_test COMMAND certs_generate_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_executable(certs_mtls_integration_test
+  integration/certs_mtls_integration_test.cpp
+)
+target_link_libraries(certs_mtls_integration_test PRIVATE
+  actuator_certs actuator_dispatch actuator_log actuator_upload actuator_command
+  actuator_auth actuator_protocol actuator_net actuator_tls Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
+set_target_properties(certs_mtls_integration_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+)
+add_test(NAME certs_mtls_integration_test COMMAND certs_mtls_integration_test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
 
 add_executable(tls_config_test
   unit/tls_config_test.cpp
@@ -332,6 +352,8 @@ set_tests_properties(
   tls_session_test
   tcp_tls_integration_test
   tcp_mtls_integration_test
+  certs_generate_test
+  certs_mtls_integration_test
   PROPERTIES LABELS "regression"
 )
 
@@ -371,6 +393,8 @@ add_custom_target(regression
     tls_session_test
     tcp_tls_integration_test
     tcp_mtls_integration_test
+    certs_generate_test
+    certs_mtls_integration_test
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/../regression
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L regression --output-on-failure --output-log ${CMAKE_BINARY_DIR}/../regression/ctest-regression.log
   USES_TERMINAL

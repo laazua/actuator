@@ -76,7 +76,8 @@ std::string UsageText(const char* prog) {
        << "  --tls-client-auth <mode>     Client cert auth: off|required (env ACTUATOR_TLS_CLIENT_AUTH, default off)\n"
        << "  --help                       Show this help\n"
        << "When --tls-cert and --tls-key are configured, the listening port is TLS-only.\n"
-       << "When --tls-client-auth=required, clients must present a certificate signed by --tls-ca.\n";
+       << "When --tls-client-auth=required, clients must present a certificate signed by --tls-ca.\n"
+       << "See also: actuator certs --help\n";
     return os.str();
 }
 

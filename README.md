@@ -60,6 +60,26 @@ mkdir -p ./target/upload_root
   --tls-client-auth required
 ```
 
+### 证书生成（`certs` 子命令）
+
+使用内置 OpenSSL API 生成 TLS/mTLS 证书（不依赖外部 `openssl` CLI）。默认不覆盖已有文件，`--force` 才覆盖；私钥权限 `0600`。
+
+```bash
+# 生成 CA + server + client（6 文件：ca.crt ca.key server.crt server.key client.crt client.key）
+./target/build/bin/actuator certs generate \
+  --dir ./certs \
+  --server-san DNS:localhost,IP:127.0.0.1
+
+# 多节点：复用同一 CA 为 node2 签发 server 证书（2 文件：server.crt server.key）
+./target/build/bin/actuator certs server \
+  --ca ./certs/ca.crt \
+  --ca-key ./certs/ca.key \
+  --out-dir ./certs/node2 \
+  --server-san DNS:node2,IP:10.0.0.2
+```
+
+多节点/单客户端场景：每个节点使用自己的 `server.crt/server.key`，复用同一 `ca.crt` 与 `client.crt/client.key`。`certs server` 要求 CA 证书/私钥匹配且 CA 证书为 `CA:TRUE`；错误不回显私钥/证书内容。
+
 ### 必需参数
 
 以下参数必须通过 CLI 或对应环境变量提供，否则启动 **fail-fast**（stderr 输出 `actuator: invalid config: <field>: <message>`，非敏感，不回显凭据，不启动服务）：

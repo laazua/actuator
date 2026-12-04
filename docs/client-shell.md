@@ -118,6 +118,17 @@ PY
 
 注意：`ACTUATOR_AUTH_CREDENTIAL` 给服务端环境，客户端 shell 里也需要同一个凭据；示例中客户端读取 `os.environ`，不要把真实凭据写进脚本。
 
+### 证书生成（可选）
+
+可用内置子命令生成测试证书（无需外部 `openssl` CLI）：
+
+```bash
+./target/build/bin/actuator certs generate --dir ./certs --server-san DNS:localhost,IP:127.0.0.1
+# 多节点复用同一 CA：
+./target/build/bin/actuator certs server --ca ./certs/ca.crt --ca-key ./certs/ca.key \
+  --out-dir ./certs/node2 --server-san DNS:node2,IP:10.0.0.2
+```
+
 ### TLS 客户端（服务端启用 `--tls-cert/--tls-key` 时）
 
 ```bash

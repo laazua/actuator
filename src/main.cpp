@@ -1,5 +1,6 @@
 #include "app/app_config.hpp"
 #include "auth/authenticator.hpp"
+#include "certs/certs_cli.hpp"
 #include "command/command_dispatcher.hpp"
 #include "command/command_executor.hpp"
 #include "dispatch/connection_handler.hpp"
@@ -21,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -47,6 +49,10 @@ int fail_config(const actuator::app::ConfigError& err) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::string_view(argv[1]) == "certs") {
+        return actuator::certs::RunCertsCli(argc, argv, stdout, stderr);
+    }
+
     const auto parsed = actuator::app::ParseArgs(argc, argv);
     if (parsed.show_help) {
         std::fputs(actuator::app::UsageText(argv[0]).c_str(), stdout);
