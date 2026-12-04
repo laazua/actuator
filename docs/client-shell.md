@@ -54,11 +54,11 @@ export ACTUATOR_AUTH_CREDENTIAL='change-me'
 ```
 
 - 同一 TCP 连接可以连续发多个 frame。
-- 必须先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`。
+- 默认需先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`；若服务端启用 `--tls-client-auth=required` 且客户端证书验证通过，该连接视为已认证，可免 `auth.login` 直接执行业务请求（旧密码模式仍兼容）。
 - `id` 会原样关联响应；建议每个请求唯一。
 - 正文默认上限 `1MiB`，硬上限 `16MiB`。
-- 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；可选 mTLS（`--tls-client-auth=required` + `--tls-ca`），验证通过后连接免 `auth.login`。明文模式仅用于受信任开发环境。
-- 未认证返回 `UNAUTHORIZED`；非法 JSON/帧返回协议错误。
+- 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；可选 mTLS（`--tls-client-auth=required` + `--tls-ca`）。明文模式仅用于受信任开发环境。
+- 未认证返回 `UNAUTHORIZED`；同一连接未认证期间凭据验证失败累计 5 次后返回 `UNAUTHORIZED` 并关闭连接（格式错误不计，认证成功清零）；非法 JSON/帧返回协议错误。
 
 ---
 

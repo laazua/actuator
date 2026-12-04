@@ -28,7 +28,7 @@ cmake --build target/build --target regression
 
 ## 运行服务（actuator）
 
-`actuator` 启动 TCP 服务：长度前缀协议 + JSON 命令/通信格式，客户端交互需安全认证；日志输出到 **stderr**，不包含凭据、payload 或其他敏感信息。**无参数运行 `./target/build/bin/actuator` 会因缺少必需配置而 fail-fast（输出非敏感错误，退出码非 0，不启动监听）。**
+`actuator` 启动 TCP 服务：长度前缀协议 + JSON 命令/通信格式，客户端交互需安全认证；日志输出到 **stderr**，不包含凭据、payload 或其他敏感信息。**无参数运行 `./target/build/bin/actuator` 会因缺少必需配置而 fail-fast（输出非敏感错误，退出码非 0，不启动监听）。** 同一连接未认证期间凭据验证失败累计 5 次将返回 `UNAUTHORIZED` 并关闭连接（格式错误不计，认证成功清零）。
 
 配置 `--tls-cert` + `--tls-key` 后监听端口为 **TLS-only**（TLS 1.2+，禁用弱协议/压缩/重协商）；未配置时保持明文模式并输出 `event=tls_disabled ... code=TLS_NOT_CONFIGURED` 风险日志。配置 `--tls-client-auth=required` + `--tls-ca` 可启用 mTLS：客户端证书验证通过后该连接免 `auth.login`，旧 username+password 模式仍保留兼容。TLS 模式下 `max_write_queue_bytes` 仍是硬上限，计入密文发送队列/wbio/pending plaintext 预算，记录膨胀可能需要运维调大。
 
