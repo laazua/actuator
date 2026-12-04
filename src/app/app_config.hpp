@@ -16,6 +16,7 @@ struct AppConfig {
     uint16_t port = 0;
     std::string auth_user;
     std::string auth_credential;
+    bool password_auth_enabled = true;  // derived: false only for mtls required + both auth fields empty
     std::filesystem::path upload_root;
     std::vector<std::string> command_allow;
     uint32_t command_timeout_ms = 30000;

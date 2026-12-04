@@ -24,6 +24,7 @@ export ACTUATOR_AUTH_CREDENTIAL='change-me'
 ```
 
 - `ACTUATOR_AUTH_CREDENTIAL` 等价于 `--auth-credential`，推荐用环境变量避免命令行泄露。
+- 明文/TLS `tls-client-auth=off` 时 `--auth-user`/`--auth-credential` 必填；`--tls-client-auth=required` 且 cert/key/ca 完整时可同时省略（纯 mTLS 认证，禁用密码登录）。
 - `--command-allow` 可省略；省略时不额外做 allowlist。若设置，`command` 必须精确匹配，如 `/bin/echo`。
 - `--listen-host` 省略时代码默认 `127.0.0.1`，但建议显式传入。
 - SIGINT/SIGTERM 优雅退出。
@@ -54,7 +55,7 @@ export ACTUATOR_AUTH_CREDENTIAL='change-me'
 ```
 
 - 同一 TCP 连接可以连续发多个 frame。
-- 默认需先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`；若服务端启用 `--tls-client-auth=required` 且客户端证书验证通过，该连接视为已认证，可免 `auth.login` 直接执行业务请求（旧密码模式仍兼容）。
+- 默认需先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`；若服务端启用 `--tls-client-auth=required` 且客户端证书验证通过，该连接视为已认证，可免 `auth.login` 直接执行业务请求（旧密码模式仍兼容）。若服务端为 mTLS required 且未配置密码认证，`auth.login` 返回 `FORBIDDEN`（`msg="password authentication disabled"`）。
 - `id` 会原样关联响应；建议每个请求唯一。
 - 正文默认上限 `1MiB`，硬上限 `16MiB`。
 - 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；可选 mTLS（`--tls-client-auth=required` + `--tls-ca`）。明文模式仅用于受信任开发环境。

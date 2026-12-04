@@ -31,14 +31,17 @@ struct AuthResult {
 class Authenticator {
 public:
     [[nodiscard]] static AuthResult<Authenticator> Create(AuthConfig config);
+    [[nodiscard]] static Authenticator CreateDisabled() noexcept;
 
     [[nodiscard]] bool Verify(std::string_view username, std::string_view credential) const noexcept;
+    [[nodiscard]] bool password_auth_enabled() const noexcept;
 
     [[nodiscard]] const AuthConfig& config() const noexcept;
 
 private:
-    explicit Authenticator(AuthConfig config);
+    Authenticator(AuthConfig config, bool enabled);
     AuthConfig config_;
+    bool enabled_ = true;
 };
 
 }  // namespace actuator::auth

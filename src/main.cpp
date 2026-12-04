@@ -115,6 +115,7 @@ int main(int argc, char* argv[]) {
     actuator::dispatch::ConnectionHandlerConfig hcfg;
     hcfg.auth_user = cfg.auth_user;
     hcfg.auth_credential = cfg.auth_credential;
+    hcfg.password_auth_enabled = cfg.password_auth_enabled;
     hcfg.logger = logp;
     actuator::dispatch::ConnectionHandler::CreateError ch_err;
     auto handler = actuator::dispatch::ConnectionHandler::Create(hcfg, deps, &ch_err);
@@ -123,6 +124,14 @@ int main(int argc, char* argv[]) {
         log_stderr(logp, actuator::log::LogLevel::Error,
                    "event=bootstrap result=fail field=" + ch_err.field + " msg=" + ch_err.message);
         return fail_config({ch_err.field, ch_err.message});
+    }
+    {
+        std::string auth_mode_log = "event=auth_config result=ok password_auth=";
+        auth_mode_log += cfg.password_auth_enabled ? "enabled" : "disabled";
+        if (!cfg.password_auth_enabled) {
+            auth_mode_log += " tls_client_auth=required";
+        }
+        log_stderr(logp, actuator::log::LogLevel::Info, auth_mode_log);
     }
 
     // 8) TcpServer

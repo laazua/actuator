@@ -348,6 +348,191 @@ void test_tls_client_auth_env_and_no_leak() {
     assert(msg.find("/secret/") == std::string::npos);
 }
 
+void test_mtls_required_allows_missing_auth_user_and_credential() {
+    TmpDir td("cfg_noauth_mtls");
+    std::vector<std::string> args = {"actuator",
+                                     "--port",
+                                     "9090",
+                                     "--upload-root",
+                                     td.p.string(),
+                                     "--tls-cert",
+                                     "server.crt",
+                                     "--tls-key",
+                                     "server.key",
+                                     "--tls-ca",
+                                     "ca.crt",
+                                     "--tls-client-auth",
+                                     "required"};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(r.ok);
+    assert(r.config.auth_user.empty());
+    assert(r.config.auth_credential.empty());
+    assert(r.config.password_auth_enabled == false);
+}
+
+void test_mtls_required_allows_both_auth_user_and_credential() {
+    TmpDir td("cfg_auth_mtls");
+    std::vector<std::string> args = {"actuator",
+                                     "--port",
+                                     "9090",
+                                     "--auth-user",
+                                     "admin",
+                                     "--auth-credential",
+                                     "s3cret",
+                                     "--upload-root",
+                                     td.p.string(),
+                                     "--tls-cert",
+                                     "server.crt",
+                                     "--tls-key",
+                                     "server.key",
+                                     "--tls-ca",
+                                     "ca.crt",
+                                     "--tls-client-auth",
+                                     "required"};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(r.ok);
+    assert(r.config.password_auth_enabled == true);
+}
+
+void test_mtls_required_rejects_only_auth_user() {
+    TmpDir td("cfg_half_user");
+    std::vector<std::string> args = {"actuator",
+                                     "--port",
+                                     "9090",
+                                     "--auth-user",
+                                     "admin",
+                                     "--upload-root",
+                                     td.p.string(),
+                                     "--tls-cert",
+                                     "server.crt",
+                                     "--tls-key",
+                                     "server.key",
+                                     "--tls-ca",
+                                     "ca.crt",
+                                     "--tls-client-auth",
+                                     "required"};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(!r.ok);
+    assert(r.error.field == "auth_credential");
+    assert(r.error.message ==
+           "auth-user and auth-credential must be both set or both empty when tls-client-auth=required");
+    std::string msg = FormatConfigError(r.error);
+    assert(msg.find("admin") == std::string::npos);
+}
+
+void test_mtls_required_rejects_only_auth_credential() {
+    TmpDir td("cfg_half_cred");
+    std::vector<std::string> args = {"actuator",
+                                     "--port",
+                                     "9090",
+                                     "--auth-credential",
+                                     "TOP_SECRET",
+                                     "--upload-root",
+                                     td.p.string(),
+                                     "--tls-cert",
+                                     "server.crt",
+                                     "--tls-key",
+                                     "server.key",
+                                     "--tls-ca",
+                                     "ca.crt",
+                                     "--tls-client-auth",
+                                     "required"};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(!r.ok);
+    assert(r.error.field == "auth_user");
+    assert(r.error.message ==
+           "auth-user and auth-credential must be both set or both empty when tls-client-auth=required");
+    std::string msg = FormatConfigError(r.error);
+    assert(msg.find("TOP_SECRET") == std::string::npos);
+}
+
+void test_tls_off_missing_auth_user_fails() {
+    TmpDir td("cfg_off_no_user");
+    std::vector<std::string> args = {"actuator", "--port", "1", "--auth-credential", "c",
+                                     "--upload-root", td.p.string()};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(!r.ok);
+    assert(r.error.field == "auth_user");
+}
+
+void test_tls_server_auth_only_missing_auth_fails() {
+    TmpDir td("cfg_tls_noauth");
+    std::vector<std::string> args = {"actuator",
+                                     "--port",
+                                     "1",
+                                     "--upload-root",
+                                     td.p.string(),
+                                     "--tls-cert",
+                                     "server.crt",
+                                     "--tls-key",
+                                     "server.key"};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(!r.ok);
+    assert(r.error.field == "auth_user" || r.error.field == "auth_credential");
+}
+
+void test_password_auth_enabled_derived_value() {
+    TmpDir td("cfg_derived");
+    // default/non-mTLS + complete creds -> true
+    {
+        std::vector<std::string> args = {"actuator", "--port", "1", "--auth-user", "u", "--auth-credential", "c",
+                                         "--upload-root", td.p.string()};
+        auto av = argv_from(args);
+        auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+        assert(r.ok);
+        assert(r.config.password_auth_enabled == true);
+    }
+    // mTLS required + both empty -> false
+    {
+        std::vector<std::string> args = {"actuator", "--port", "1", "--upload-root", td.p.string(),
+                                         "--tls-cert", "server.crt", "--tls-key", "server.key",
+                                         "--tls-ca", "ca.crt", "--tls-client-auth", "required"};
+        auto av = argv_from(args);
+        auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+        assert(r.ok);
+        assert(r.config.password_auth_enabled == false);
+    }
+    // mTLS required + both present -> true
+    {
+        std::vector<std::string> args = {"actuator",
+                                         "--port",
+                                         "1",
+                                         "--auth-user",
+                                         "u",
+                                         "--auth-credential",
+                                         "c",
+                                         "--upload-root",
+                                         td.p.string(),
+                                         "--tls-cert",
+                                         "server.crt",
+                                         "--tls-key",
+                                         "server.key",
+                                         "--tls-ca",
+                                         "ca.crt",
+                                         "--tls-client-auth",
+                                         "required"};
+        auto av = argv_from(args);
+        auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+        assert(r.ok);
+        assert(r.config.password_auth_enabled == true);
+    }
+    // help path should not produce unsafe bypass; show_help returns ok with defaults
+    {
+        std::vector<std::string> args = {"actuator", "--help"};
+        auto av = argv_from(args);
+        auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+        assert(r.ok);
+        assert(r.show_help);
+        assert(r.config.password_auth_enabled == true);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -370,6 +555,13 @@ int main() {
     test_tls_client_auth_defaults_off();
     test_tls_client_auth_matrix();
     test_tls_client_auth_env_and_no_leak();
+    test_mtls_required_allows_missing_auth_user_and_credential();
+    test_mtls_required_allows_both_auth_user_and_credential();
+    test_mtls_required_rejects_only_auth_user();
+    test_mtls_required_rejects_only_auth_credential();
+    test_tls_off_missing_auth_user_fails();
+    test_tls_server_auth_only_missing_auth_fails();
+    test_password_auth_enabled_derived_value();
     std::fprintf(stderr, "app_config_unit_test: OK\n");
     return 0;
 }

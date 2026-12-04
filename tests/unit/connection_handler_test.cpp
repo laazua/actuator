@@ -178,6 +178,46 @@ void test_make_callbacks_valid_gate_path_no_crash() {
     (void)cbs;
 }
 
+void test_create_with_password_disabled_succeeds() {
+    ConnectionHandlerConfig cfg;
+    cfg.password_auth_enabled = false;
+    cfg.auth_user = "";
+    cfg.auth_credential = "";
+    auto deps = std::make_shared<ConnectionHandlerDeps>();
+    ConnectionHandler::CreateError err;
+    auto h = ConnectionHandler::Create(cfg, deps, &err);
+    assert(h.has_value());
+    auto cbs = h->MakeCallbacks();
+    assert(static_cast<bool>(cbs.on_data));
+}
+
+void test_create_with_password_disabled_rejects_nonempty_credentials() {
+    ConnectionHandlerConfig cfg;
+    cfg.password_auth_enabled = false;
+    cfg.auth_user = "admin";
+    cfg.auth_credential = "s3cret";
+    auto deps = std::make_shared<ConnectionHandlerDeps>();
+    ConnectionHandler::CreateError err;
+    auto h = ConnectionHandler::Create(cfg, deps, &err);
+    assert(!h.has_value());
+    assert(err.field == "config");
+    assert(err.message == "password auth disabled but credentials provided");
+    assert(err.message.find("s3cret") == std::string::npos);
+    assert(err.message.find("admin") == std::string::npos);
+}
+
+void test_create_with_password_enabled_still_requires_credentials() {
+    ConnectionHandlerConfig cfg;
+    cfg.password_auth_enabled = true;
+    cfg.auth_user = "";
+    cfg.auth_credential = "";
+    auto deps = std::make_shared<ConnectionHandlerDeps>();
+    ConnectionHandler::CreateError err;
+    auto h = ConnectionHandler::Create(cfg, deps, &err);
+    assert(!h.has_value());
+    assert(err.field == "username");
+}
+
 }  // namespace
 
 int main() {
@@ -190,5 +230,8 @@ int main() {
     test_create_failure_logs_safe_warning();
     test_create_success_returns_handler();
     test_make_callbacks_valid_gate_path_no_crash();
+    test_create_with_password_disabled_succeeds();
+    test_create_with_password_disabled_rejects_nonempty_credentials();
+    test_create_with_password_enabled_still_requires_credentials();
     return 0;
 }

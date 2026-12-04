@@ -126,6 +126,7 @@ struct Resp {
     bool ok = false;
     std::string id;
     std::string code;
+    std::string msg;
     nlohmann::json data = nlohmann::json::object();
 };
 
@@ -135,6 +136,7 @@ Resp parse_resp(const std::vector<std::byte>& body) {
     r.ok = j.value("ok", false);
     r.id = j.value("id", std::string{});
     r.code = j.value("code", std::string{});
+    r.msg = j.value("msg", std::string{});
     if (j.contains("data") && j["data"].is_object()) r.data = j["data"];
     return r;
 }
@@ -249,6 +251,9 @@ void run_server(actuator::net::TcpServer& s, std::atomic<bool>& running) {
 struct MtlsServerOptions {
     bool enable_tls = true;
     bool require_client_cert = false;
+    bool password_auth_enabled = true;
+    std::string auth_user = "admin";
+    std::string auth_credential = "s3cret";
     actuator::log::Logger* capture_logger = nullptr;
 };
 
@@ -285,8 +290,9 @@ struct MtlsServer {
         deps = std::make_shared<actuator::dispatch::ConnectionHandlerDeps>();
 
         actuator::dispatch::ConnectionHandlerConfig hcfg;
-        hcfg.auth_user = "admin";
-        hcfg.auth_credential = "s3cret";
+        hcfg.auth_user = opt.auth_user;
+        hcfg.auth_credential = opt.auth_credential;
+        hcfg.password_auth_enabled = opt.password_auth_enabled;
         hcfg.logger = active_logger;
         handler = actuator::dispatch::ConnectionHandler::Create(hcfg, deps);
         assert(handler.has_value());
@@ -342,7 +348,11 @@ struct MtlsServer {
 };
 
 void test_mtls_required_valid_client_cert_skips_auth_login() {
-    MtlsServer s({true, true, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
     auto cmd = req_resp(c, R"({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["hello"]}})", 8000);
     assert(cmd.ok);
@@ -416,7 +426,11 @@ void test_mtls_required_untrusted_client_cert_fails() {
 }
 
 void test_mtls_required_valid_cert_then_auth_login_compatible() {
-    MtlsServer s({true, true, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
     auto ok_login = req_resp(c, R"({"v":1,"id":"1","type":"auth.login","payload":{"username":"admin","credential":"s3cret"}})");
     assert(ok_login.ok);
@@ -429,7 +443,11 @@ void test_mtls_required_valid_cert_then_auth_login_compatible() {
 }
 
 void test_mtls_off_password_auth_still_works() {
-    MtlsServer s({true, false, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = false;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     auto c = connect_tls(s.port());
     auto cmd1 = req_resp(c, R"({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["x"]}})");
     assert(!cmd1.ok);
@@ -441,7 +459,11 @@ void test_mtls_off_password_auth_still_works() {
 }
 
 void test_plaintext_mode_unchanged_when_tls_unconfigured() {
-    MtlsServer s({false, false, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = false;
+    opt.require_client_cert = false;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     int fd = connect_to(s.port());
     auto frame = encode_frame(R"({"v":1,"id":"1","type":"auth.login","payload":{"username":"admin","credential":"s3cret"}})");
     size_t sent = 0;
@@ -469,7 +491,11 @@ void test_plaintext_mode_unchanged_when_tls_unconfigured() {
 }
 
 void test_mtls_required_does_not_lockout_preauthenticated_connection() {
-    MtlsServer s({true, true, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
     for (int i = 0; i < 8; ++i) {
         auto bad = req_resp(c,
@@ -506,7 +532,11 @@ void test_mtls_logs_do_not_contain_cert_or_credentials() {
 }
 
 void test_mtls_concurrent_connections_isolated() {
-    MtlsServer s({true, true, nullptr});
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.capture_logger = nullptr;
+    MtlsServer s(opt);
     auto c1 = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
     auto c2 = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
     auto r1 = req_resp(c1, R"({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["a"]}})", 8000);
@@ -515,6 +545,87 @@ void test_mtls_concurrent_connections_isolated() {
     assert(r2.ok);
     assert(r1.data.value("stdout", std::string{}).find("a") != std::string::npos);
     assert(r2.data.value("stdout", std::string{}).find("b") != std::string::npos);
+}
+
+void test_mtls_required_no_password_config_allows_business() {
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.password_auth_enabled = false;
+    opt.auth_user = "";
+    opt.auth_credential = "";
+    MtlsServer s(opt);
+    auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
+    auto cmd = req_resp(c, R"({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["no-pass"]}})", 8000);
+    assert(cmd.ok);
+    assert(cmd.code == "OK");
+    assert(cmd.data.value("stdout", std::string{}).find("no-pass") != std::string::npos);
+}
+
+void test_mtls_required_no_password_config_auth_login_forbidden() {
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.password_auth_enabled = false;
+    opt.auth_user = "";
+    opt.auth_credential = "";
+    MtlsServer s(opt);
+    auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
+    auto login = req_resp(c, R"({"v":1,"id":"1","type":"auth.login","payload":{"username":"admin","credential":"wrong"}})");
+    assert(!login.ok);
+    assert(login.code == "FORBIDDEN");
+    assert(login.msg == "password authentication disabled");
+    assert(login.data.is_object());
+    // must assert: same connection can still execute business request successfully
+    auto cmd = req_resp(c, R"({"v":1,"id":"2","type":"command.exec","payload":{"command":"/bin/echo","args":["still-ok"]}})", 8000);
+    assert(cmd.ok);
+    assert(cmd.code == "OK");
+    assert(cmd.data.value("stdout", std::string{}).find("still-ok") != std::string::npos);
+}
+
+void test_mtls_required_no_password_config_missing_cert_fails() {
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.password_auth_enabled = false;
+    opt.auth_user = "";
+    opt.auth_credential = "";
+    MtlsServer s(opt);
+
+    auto c = connect_tls(s.port(), {}, {}, false);
+    if (c.handshake_ok) {
+        char b[64];
+        (void)SSL_read(c.ssl, b, sizeof(b));
+        ERR_clear_error();
+    }
+
+    bool closed_or_error = wait_until([&] {
+        char b[64];
+        ssize_t r = ::recv(c.fd, b, sizeof(b), MSG_DONTWAIT);
+        if (r == 0) return true;
+        if (r > 0) return false;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return false;
+        return true;
+    }, 3000);
+    assert(closed_or_error);
+}
+
+void test_mtls_required_with_password_config_still_works() {
+    MtlsServerOptions opt;
+    opt.enable_tls = true;
+    opt.require_client_cert = true;
+    opt.password_auth_enabled = true;
+    opt.auth_user = "admin";
+    opt.auth_credential = "s3cret";
+    MtlsServer s(opt);
+    auto c = connect_tls(s.port(), fixture("client.crt"), fixture("client.key"));
+    auto cmd1 = req_resp(c, R"({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["preauth"]}})", 8000);
+    assert(cmd1.ok);
+    auto bad_login = req_resp(c, R"({"v":1,"id":"2","type":"auth.login","payload":{"username":"admin","credential":"wrong"}})");
+    assert(!bad_login.ok);
+    assert(bad_login.code == "UNAUTHORIZED");
+    auto cmd2 = req_resp(c, R"({"v":1,"id":"3","type":"command.exec","payload":{"command":"/bin/echo","args":["after"]}})", 8000);
+    assert(cmd2.ok);
 }
 
 }  // namespace
@@ -531,5 +642,9 @@ int main() {
     test_mtls_logs_do_not_contain_cert_or_credentials();
     // concurrent isolation: in required mode, non-client-cert connection cannot complete; test two mtls connections.
     test_mtls_concurrent_connections_isolated();
+    test_mtls_required_no_password_config_allows_business();
+    test_mtls_required_no_password_config_auth_login_forbidden();
+    test_mtls_required_no_password_config_missing_cert_fails();
+    test_mtls_required_with_password_config_still_works();
     return 0;
 }

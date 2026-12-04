@@ -19,6 +19,23 @@ using Json = nlohmann::json;
 std::optional<ConnectionHandler> ConnectionHandler::Create(
     ConnectionHandlerConfig cfg, std::shared_ptr<ConnectionHandlerDeps> deps, CreateError* out_error) {
     try {
+        if (!cfg.password_auth_enabled) {
+            if (!cfg.auth_user.empty() || !cfg.auth_credential.empty()) {
+                if (out_error != nullptr) {
+                    out_error->field = "config";
+                    out_error->message = "password auth disabled but credentials provided";
+                }
+                if (cfg.logger != nullptr) {
+                    cfg.logger->log(actuator::log::LogLevel::Warn,
+                                    "event=connection_handler_create result=fail code=INVALID_AUTH_CONFIG field=config");
+                }
+                return std::nullopt;
+            }
+            auto gate = std::make_shared<actuator::auth::AuthGate>(
+                actuator::auth::Authenticator::CreateDisabled(), cfg.logger);
+            return ConnectionHandler(std::move(cfg), std::move(deps), std::move(gate));
+        }
+
         auto auth = actuator::auth::Authenticator::Create(
             actuator::auth::AuthConfig{cfg.auth_user, cfg.auth_credential, cfg.max_username_bytes,
                                        cfg.max_credential_bytes});

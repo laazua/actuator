@@ -265,6 +265,10 @@ void test_authenticator_verify_no_early_return_observable_contract() {
     return AuthGate(std::move(*auth.value), logger);
 }
 
+[[nodiscard]] AuthGate MakeDisabledGate(TestLogger* logger = nullptr) {
+    return AuthGate(Authenticator::CreateDisabled(), logger);
+}
+
 [[nodiscard]] Request WrongLogin(std::string id) {
     return MakeRequest(std::move(id), "auth.login",
                        nlohmann::json{{"username", "admin"}, {"credential", "bad"}});
@@ -753,6 +757,148 @@ void test_gate_mtls_preauth_auth_login_format_error_no_downgrade_no_count() {
     assert(state.auth_failures == 0);
 }
 
+void test_authenticator_create_disabled() {
+    auto auth = Authenticator::CreateDisabled();
+    assert(auth.password_auth_enabled() == false);
+    assert(auth.Verify("user", "cred") == false);
+    assert(auth.Verify("", "") == false);
+}
+
+void test_gate_password_disabled_rejects_auth_login() {
+    TestLogger logger;
+    AuthGate gate = MakeDisabledGate(&logger);
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+
+    auto check = [&](const Request& req) {
+        auto res = gate.Process(state, req, 10);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Forbidden);
+        assert(res.response.msg == "password authentication disabled");
+        assert(res.response.error.has_value());
+        assert(res.response.error->is_object());
+        assert(res.response.error->empty());
+        assert(res.response.data.is_object());
+        assert(res.close_after_send == false);
+    };
+
+    check(MakeRequest("r1", "auth.login", nlohmann::json{{"username", "admin"}, {"credential", "s3cret"}}));
+    check(MakeRequest("r2", "auth.login", nlohmann::json{{"username", "admin"}, {"credential", "wrong"}}));
+    check(MakeRequest("r3", "auth.login", nlohmann::json{{"username", "admin"}})); // missing field
+    assert(state.authenticated == true);
+    assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+    assert(state.auth_failures == 0);
+}
+
+void test_gate_password_disabled_unauth_auth_login_forbidden_no_lockout() {
+    TestLogger logger;
+    AuthGate gate = MakeDisabledGate(&logger);
+
+    auto run_case = [&](const Request& req) {
+        ConnectionAuthState state;
+        state.authenticated = false;
+        state.auth_failures = 0;
+        state.auth_source = actuator::auth::AuthSource::None;
+        auto res = gate.Process(state, req, 11);
+        assert(res.handled == true);
+        assert(res.response.code == ProtocolErrorCode::Forbidden);
+        assert(res.response.msg == "password authentication disabled");
+        assert(res.response.error.has_value());
+        assert(res.response.error->is_object());
+        assert(res.response.error->empty());
+        assert(res.close_after_send == false);
+        assert(state.auth_failures == 0);
+        assert(state.authenticated == false);
+        assert(state.auth_source == actuator::auth::AuthSource::None);
+    };
+
+    run_case(MakeRequest("f1", "auth.login", nlohmann::json{{"username", "admin"}})); // format error
+    run_case(MakeRequest("f2", "auth.login", nlohmann::json{{"username", "admin"}, {"credential", "wrong"}}));
+    run_case(MakeRequest("f3", "auth.login", nlohmann::json{{"username", "admin"}, {"credential", "s3cret"}}));
+
+    bool saw_reason = false;
+    for (const auto& e : logger.entries) {
+        if (Contains(e.message, "reason=password_auth_disabled")) saw_reason = true;
+        assert(e.message.find("fails=") == std::string::npos);
+        assert(e.message.find("auth_lockout") == std::string::npos);
+        assert(e.message.find("payload=") == std::string::npos);
+        assert(e.message.find("admin") == std::string::npos);
+        assert(e.message.find("s3cret") == std::string::npos);
+        assert(e.message.find("wrong") == std::string::npos);
+    }
+    assert(saw_reason);
+}
+
+void test_gate_password_disabled_does_not_count_lockout() {
+    TestLogger logger;
+    AuthGate gate = MakeDisabledGate(&logger);
+    ConnectionAuthState state;
+    for (int i = 0; i < 10; ++i) {
+        auto res = gate.Process(state, WrongLogin("w" + std::to_string(i)), 12);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Forbidden);
+        assert(res.close_after_send == false);
+        assert(state.auth_failures == 0);
+    }
+    for (const auto& e : logger.entries) {
+        assert(e.message.find("auth_lockout") == std::string::npos);
+        assert(e.message.find("fails=") == std::string::npos);
+    }
+}
+
+void test_gate_password_disabled_does_not_downgrade_mtls() {
+    AuthGate gate = MakeDisabledGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+    auto res = gate.Process(state, MakeRequest("r1", "auth.login", nlohmann::json{{"username", "admin"}}), 13);
+    assert(res.handled);
+    assert(res.response.code == ProtocolErrorCode::Forbidden);
+    assert(res.response.msg == "password authentication disabled");
+    assert(state.authenticated == true);
+    assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+    assert(state.peer_identity == "client-1");
+}
+
+void test_gate_password_disabled_unauth_business_rejected() {
+    AuthGate gate = MakeDisabledGate();
+    ConnectionAuthState state;
+    auto res = gate.Process(state, MakeRequest("r1", "command.exec", nlohmann::json::object()), 14);
+    assert(res.handled);
+    assert(res.response.code == ProtocolErrorCode::Unauthorized);
+}
+
+void test_gate_password_disabled_mtls_business_allowed() {
+    AuthGate gate = MakeDisabledGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+    auto res = gate.Process(state, MakeRequest("r1", "command.exec", nlohmann::json::object()), 15);
+    assert(!res.handled);
+}
+
+void test_gate_password_disabled_log_no_sensitive() {
+    TestLogger logger;
+    AuthGate gate = MakeDisabledGate(&logger);
+    ConnectionAuthState state;
+    auto req = MakeRequest("r1", "auth.login",
+                           nlohmann::json{{"username", "admin"}, {"credential", "s3cret"}});
+    auto res = gate.Process(state, req, 16);
+    assert(res.response.code == ProtocolErrorCode::Forbidden);
+    bool saw_reason = false;
+    for (const auto& e : logger.entries) {
+        if (Contains(e.message, "reason=password_auth_disabled")) saw_reason = true;
+        assert(e.message.find("admin") == std::string::npos);
+        assert(e.message.find("s3cret") == std::string::npos);
+        assert(e.message.find("payload=") == std::string::npos);
+    }
+    assert(saw_reason);
+}
+
 }  // namespace
 
 int main() {
@@ -801,5 +947,13 @@ int main() {
     test_gate_mtls_preauth_auth_login_success_keeps_source();
     test_gate_mtls_preauth_auth_login_wrong_cred_no_downgrade_no_lockout();
     test_gate_mtls_preauth_auth_login_format_error_no_downgrade_no_count();
+    test_authenticator_create_disabled();
+    test_gate_password_disabled_rejects_auth_login();
+    test_gate_password_disabled_unauth_auth_login_forbidden_no_lockout();
+    test_gate_password_disabled_does_not_count_lockout();
+    test_gate_password_disabled_does_not_downgrade_mtls();
+    test_gate_password_disabled_unauth_business_rejected();
+    test_gate_password_disabled_mtls_business_allowed();
+    test_gate_password_disabled_log_no_sensitive();
     return 0;
 }

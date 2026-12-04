@@ -13,16 +13,24 @@ AuthResult<Authenticator> Authenticator::Create(AuthConfig config) {
         if (err.has_value()) {
             return AuthResult<Authenticator>::Fail(*err);
         }
-        return AuthResult<Authenticator>::Success(Authenticator(std::move(config)));
+        return AuthResult<Authenticator>::Success(Authenticator(std::move(config), true));
     } catch (...) {
         return AuthResult<Authenticator>::Fail(AuthError{"config", "invalid auth config"});
     }
 }
 
-Authenticator::Authenticator(AuthConfig config) : config_(std::move(config)) {}
+Authenticator Authenticator::CreateDisabled() noexcept {
+    return Authenticator(AuthConfig{}, false);
+}
+
+Authenticator::Authenticator(AuthConfig config, bool enabled)
+    : config_(std::move(config)), enabled_(enabled) {}
 
 bool Authenticator::Verify(std::string_view username, std::string_view credential) const noexcept {
     try {
+        if (!enabled_) {
+            return false;
+        }
         if (username.empty() || credential.empty()) {
             return false;
         }
@@ -32,6 +40,10 @@ bool Authenticator::Verify(std::string_view username, std::string_view credentia
     } catch (...) {
         return false;
     }
+}
+
+bool Authenticator::password_auth_enabled() const noexcept {
+    return enabled_;
 }
 
 const AuthConfig& Authenticator::config() const noexcept {

@@ -64,8 +64,8 @@ std::string UsageText(const char* prog) {
     os << "Usage: " << (prog ? prog : "actuator") << " [options]\n"
        << "  --listen-host <host>         Listen host (env ACTUATOR_LISTEN_HOST, default 127.0.0.1)\n"
        << "  --port <port>                Listen port, required (env ACTUATOR_PORT)\n"
-       << "  --auth-user <user>           Auth user, required (env ACTUATOR_AUTH_USER)\n"
-       << "  --auth-credential <secret>   Auth credential, required (env ACTUATOR_AUTH_CREDENTIAL; env preferred)\n"
+       << "  --auth-user <user>           Auth user (env ACTUATOR_AUTH_USER). Required unless --tls-client-auth=required with complete TLS cert/key/ca\n"
+       << "  --auth-credential <secret>   Auth credential (env ACTUATOR_AUTH_CREDENTIAL; env preferred). Required unless --tls-client-auth=required with complete TLS cert/key/ca\n"
        << "  --upload-root <dir>          Upload root dir, required (env ACTUATOR_UPLOAD_ROOT)\n"
        << "  --command-allow <csv>        Allowed commands, optional repeat/comma-separated (env ACTUATOR_COMMAND_ALLOW)\n"
        << "  --command-timeout-ms <ms>    Command timeout ms, optional (env ACTUATOR_COMMAND_TIMEOUT_MS)\n"
@@ -259,8 +259,27 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
     // Required fields
     if (cfg.listen_host.empty()) return fail("listen_host", "listen-host is required");
     if (!cfg.port_set) return fail("port", "port is required");
-    if (cfg.auth_user.empty()) return fail("auth_user", "auth-user is required");
-    if (cfg.auth_credential.empty()) return fail("auth_credential", "auth-credential is required");
+
+    const bool mtls_required_complete =
+        tls_client_auth_required && has_tls && has_tls_ca;
+    if (mtls_required_complete) {
+        const bool has_auth_user = !cfg.auth_user.empty();
+        const bool has_auth_credential = !cfg.auth_credential.empty();
+        if (has_auth_user != has_auth_credential) {
+            constexpr const char* kMsg =
+                "auth-user and auth-credential must be both set or both empty when tls-client-auth=required";
+            if (has_auth_user) {
+                return fail("auth_credential", kMsg);
+            }
+            return fail("auth_user", kMsg);
+        }
+        cfg.password_auth_enabled = has_auth_user && has_auth_credential;
+    } else {
+        if (cfg.auth_user.empty()) return fail("auth_user", "auth-user is required");
+        if (cfg.auth_credential.empty()) return fail("auth_credential", "auth-credential is required");
+        cfg.password_auth_enabled = true;
+    }
+
     if (cfg.upload_root.empty()) return fail("upload_root", "upload-root is required");
 
     // upload_root existence/dir check (fail-fast, non-sensitive)

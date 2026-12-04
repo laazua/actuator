@@ -80,6 +80,18 @@ void Log(log::Logger* logger, log::LogLevel level, const std::string& msg) {
     return resp;
 }
 
+[[nodiscard]] protocol::Response MakeForbidden(std::string_view id, std::string_view msg) {
+    protocol::Response resp;
+    resp.v = protocol::kProtocolVersion;
+    resp.id = std::string(id);
+    resp.ok = false;
+    resp.code = protocol::ProtocolErrorCode::Forbidden;
+    resp.msg = std::string(msg);
+    resp.data = Json::object();
+    resp.error = Json::object();
+    return resp;
+}
+
 [[nodiscard]] protocol::Response MakeInternalError(std::string_view id) {
     protocol::Response resp;
     resp.v = protocol::kProtocolVersion;
@@ -108,6 +120,13 @@ GateResult AuthGate::Process(ConnectionAuthState& state, const protocol::Request
         const std::string req_type = request.type;
 
         if (IsAuthRequest(request)) {
+            if (!authenticator_.password_auth_enabled()) {
+                Log(logger_, log::LogLevel::Warn,
+                    "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
+                        " type=auth.login result=reject code=FORBIDDEN reason=password_auth_disabled");
+                return GateResult{true, MakeForbidden(req_id, "password authentication disabled"), false};
+            }
+
             const auto& cfg = authenticator_.config();
             if (!request.payload.is_object()) {
                 Log(logger_, log::LogLevel::Warn,

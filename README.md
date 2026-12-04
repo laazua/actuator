@@ -45,6 +45,21 @@ mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
   --upload-root ./target/upload_root
 ```
 
+mTLS required 纯证书认证（无密码）示例：
+
+```bash
+mkdir -p ./target/upload_root
+
+./target/build/bin/actuator \
+  --listen-host 127.0.0.1 \
+  --port 9443 \
+  --upload-root ./target/upload_root \
+  --tls-cert server.crt \
+  --tls-key server.key \
+  --tls-ca ca.crt \
+  --tls-client-auth required
+```
+
 ### 必需参数
 
 以下参数必须通过 CLI 或对应环境变量提供，否则启动 **fail-fast**（stderr 输出 `actuator: invalid config: <field>: <message>`，非敏感，不回显凭据，不启动服务）：
@@ -53,9 +68,11 @@ mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
 |-----|----------|------|
 | `--listen-host <host>` | `ACTUATOR_LISTEN_HOST` | 监听地址；代码默认 `127.0.0.1`，仍建议显式传入 |
 | `--port <port>` | `ACTUATOR_PORT` | 监听端口，整数 0-65535（0 由系统分配，从 `event=listen ... local_port=` 日志获取实际端口） |
-| `--auth-user <user>` | `ACTUATOR_AUTH_USER` | 认证用户名，非空 |
-| `--auth-credential <secret>` | `ACTUATOR_AUTH_CREDENTIAL` | 认证凭据，非空；**推荐用环境变量**，避免 CLI 泄露；不写入日志/错误 |
+| `--auth-user <user>` | `ACTUATOR_AUTH_USER` | 认证用户名。明文/TLS `tls-client-auth=off` 时必填；`tls-client-auth=required` 且 cert/key/ca 完整时可与 `--auth-credential` 同时省略（省略后禁用密码认证） |
+| `--auth-credential <secret>` | `ACTUATOR_AUTH_CREDENTIAL` | 认证凭据。明文/TLS `tls-client-auth=off` 时必填；`tls-client-auth=required` 且 cert/key/ca 完整时可与 `--auth-user` 同时省略；**推荐用环境变量**，避免 CLI 泄露；不写入日志/错误 |
 | `--upload-root <dir>` | `ACTUATOR_UPLOAD_ROOT` | 文件上传根目录，必须已存在且为目录 |
+
+> mTLS required 半配置（仅提供 auth-user 或 auth-credential 之一）会 fail-fast。
 
 ### 可选参数
 

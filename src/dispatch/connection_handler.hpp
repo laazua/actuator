@@ -18,6 +18,7 @@ namespace actuator::dispatch {
 struct ConnectionHandlerConfig {
     std::string auth_user;
     std::string auth_credential;
+    bool password_auth_enabled = true;
     size_t max_username_bytes = 256;
     size_t max_credential_bytes = 256;
     actuator::log::Logger* logger = nullptr;
