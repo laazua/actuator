@@ -136,12 +136,23 @@ GateResult AuthGate::Process(ConnectionAuthState& state, const protocol::Request
             }
 
             const bool verified = authenticator_.Verify(username, credential);
+            const char* auth_source = "none";
+            if (state.auth_source == AuthSource::Mtls) {
+                auth_source = "mtls";
+            } else if (state.auth_source == AuthSource::Password) {
+                auth_source = "password";
+            }
+
             if (verified) {
-                state.authenticated = true;
-                state.auth_failures = 0;
+                if (state.auth_source != AuthSource::Mtls) {
+                    state.authenticated = true;
+                    state.auth_source = AuthSource::Password;
+                    state.auth_failures = 0;
+                    state.peer_identity.clear();
+                }
                 Log(logger_, log::LogLevel::Info,
                     "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
-                        " type=auth.login result=ok code=OK");
+                        " type=auth.login result=ok code=OK auth_source=" + auth_source);
                 return GateResult{true, MakeOk(req_id)};
             }
 
@@ -150,7 +161,7 @@ GateResult AuthGate::Process(ConnectionAuthState& state, const protocol::Request
             if (state.authenticated) {
                 Log(logger_, log::LogLevel::Warn,
                     "event=auth_login conn_id=" + std::to_string(conn_id) + " request_id=" + SafeId(req_id) +
-                        " type=auth.login result=fail code=UNAUTHORIZED");
+                        " type=auth.login result=fail code=UNAUTHORIZED auth_source=" + auth_source);
                 return GateResult{true, MakeUnauthorized(req_id)};
             }
 

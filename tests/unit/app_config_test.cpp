@@ -272,6 +272,82 @@ void test_cli_overrides_env_matrix() {
     assert(r.config.max_connections == 10);
 }
 
+void test_tls_client_auth_defaults_off() {
+    TmpDir td("cfg_tls_default");
+    std::vector<std::string> args = {"actuator", "--port", "1", "--auth-user", "u", "--auth-credential", "c",
+                                     "--upload-root", td.p.string()};
+    auto av = argv_from(args);
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    assert(r.ok);
+    assert(r.config.tls_client_auth == "off");
+    assert(r.config.tls_ca_file.empty());
+}
+
+void test_tls_client_auth_matrix() {
+    TmpDir td("cfg_tls_mtx");
+    const std::string root = td.p.string();
+    auto base = [&](std::vector<std::string> extra) {
+        std::vector<std::string> args = {"actuator", "--port", "1", "--auth-user", "u",
+                                         "--auth-credential", "c", "--upload-root", root};
+        args.insert(args.end(), extra.begin(), extra.end());
+        auto av = argv_from(args);
+        return ParseArgs(static_cast<int>(av.size()), av.data(), no_env());
+    };
+
+    // off + tls-ca rejected (ambiguous)
+    auto r1 = base({"--tls-cert", "server.crt", "--tls-key", "server.key", "--tls-ca", "ca.crt"});
+    assert(!r1.ok);
+    assert(r1.error.field == "tls_ca");
+
+    // required without tls
+    auto r2 = base({"--tls-client-auth", "required"});
+    assert(!r2.ok);
+    assert(r2.error.field == "tls_client_auth");
+
+    // required without ca
+    auto r3 = base({"--tls-cert", "server.crt", "--tls-key", "server.key", "--tls-client-auth", "required"});
+    assert(!r3.ok);
+    assert(r3.error.field == "tls_ca");
+
+    // required with ca ok
+    auto r4 = base({"--tls-cert", "server.crt", "--tls-key", "server.key",
+                    "--tls-ca", "ca.crt", "--tls-client-auth", "required"});
+    assert(r4.ok);
+    assert(r4.config.tls_client_auth == "required");
+    assert(r4.config.tls_ca_file == "ca.crt");
+
+    // invalid mode
+    auto r5 = base({"--tls-cert", "server.crt", "--tls-key", "server.key", "--tls-client-auth", "optional"});
+    assert(!r5.ok);
+    assert(r5.error.field == "tls_client_auth");
+
+    // ca without tls
+    auto r6 = base({"--tls-ca", "ca.crt"});
+    assert(!r6.ok);
+    assert(r6.error.field == "tls_ca");
+}
+
+void test_tls_client_auth_env_and_no_leak() {
+    TmpDir td("cfg_tls_env");
+    std::vector<std::string> args = {"actuator", "--port", "bad"};
+    auto av = argv_from(args);
+    auto env = map_env({
+        {"ACTUATOR_LISTEN_HOST", "127.0.0.1"},
+        {"ACTUATOR_AUTH_USER", "u"},
+        {"ACTUATOR_AUTH_CREDENTIAL", "TOP_SECRET"},
+        {"ACTUATOR_UPLOAD_ROOT", td.p.string().c_str()},
+        {"ACTUATOR_TLS_CERT", "/secret/server.crt"},
+        {"ACTUATOR_TLS_KEY", "/secret/server.key"},
+        {"ACTUATOR_TLS_CA_CERT", "/secret/ca.crt"},
+        {"ACTUATOR_TLS_CLIENT_AUTH", "required"},
+    });
+    auto r = ParseArgs(static_cast<int>(av.size()), av.data(), env);
+    assert(!r.ok);  // bad port
+    const std::string msg = FormatConfigError(r.error);
+    assert(msg.find("TOP_SECRET") == std::string::npos);
+    assert(msg.find("/secret/") == std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -291,6 +367,9 @@ int main() {
     test_max_connections_zero_rejected();
     test_upload_root_missing_or_not_dir();
     test_cli_overrides_env_matrix();
+    test_tls_client_auth_defaults_off();
+    test_tls_client_auth_matrix();
+    test_tls_client_auth_env_and_no_leak();
     std::fprintf(stderr, "app_config_unit_test: OK\n");
     return 0;
 }

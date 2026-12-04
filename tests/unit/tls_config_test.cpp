@@ -117,6 +117,60 @@ void test_tls_context_load_fail_format_error_cert() {
     assert_load_fail_non_sensitive(fixture("bad.crt"), fixture("server.key"));
 }
 
+void test_tls_context_client_auth_required_missing_ca() {
+    actuator::net::TcpServerTlsConfig cfg;
+    cfg.enabled = true;
+    cfg.cert_file = fixture("server.crt").string();
+    cfg.key_file = fixture("server.key").string();
+    cfg.client_auth = actuator::net::TlsClientAuthMode::Required;
+    std::shared_ptr<actuator::net::TlsContext> ctx;
+    auto st = actuator::net::TlsContext::Create(cfg, ctx);
+    assert(!st.ok());
+    assert(ctx == nullptr);
+}
+
+void test_tls_context_client_auth_required_loads_ca_and_sets_verify() {
+    actuator::net::TcpServerTlsConfig cfg;
+    cfg.enabled = true;
+    cfg.cert_file = fixture("server.crt").string();
+    cfg.key_file = fixture("server.key").string();
+    cfg.ca_file = fixture("ca.crt").string();
+    cfg.client_auth = actuator::net::TlsClientAuthMode::Required;
+    std::shared_ptr<actuator::net::TlsContext> ctx;
+    auto st = actuator::net::TlsContext::Create(cfg, ctx);
+    assert(st.ok());
+    assert(ctx != nullptr);
+    const int mode = SSL_CTX_get_verify_mode(ctx->native());
+    assert((mode & SSL_VERIFY_PEER) != 0);
+    assert((mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) != 0);
+}
+
+void test_tls_context_client_auth_required_bad_ca_fails() {
+    actuator::net::TcpServerTlsConfig cfg;
+    cfg.enabled = true;
+    cfg.cert_file = fixture("server.crt").string();
+    cfg.key_file = fixture("server.key").string();
+    cfg.ca_file = fixture("bad.crt").string();
+    cfg.client_auth = actuator::net::TlsClientAuthMode::Required;
+    std::shared_ptr<actuator::net::TlsContext> ctx;
+    auto st = actuator::net::TlsContext::Create(cfg, ctx);
+    assert(!st.ok());
+    assert(st.message().find("bad.crt") == std::string::npos);
+    assert(st.message().find(cfg.ca_file) == std::string::npos);
+}
+
+void test_tls_context_client_auth_off_rejects_ca() {
+    actuator::net::TcpServerTlsConfig cfg;
+    cfg.enabled = true;
+    cfg.cert_file = fixture("server.crt").string();
+    cfg.key_file = fixture("server.key").string();
+    cfg.ca_file = fixture("ca.crt").string();
+    cfg.client_auth = actuator::net::TlsClientAuthMode::Off;
+    std::shared_ptr<actuator::net::TlsContext> ctx;
+    auto st = actuator::net::TlsContext::Create(cfg, ctx);
+    assert(!st.ok());
+}
+
 }  // namespace
 
 int main() {
@@ -128,5 +182,9 @@ int main() {
     test_tls_context_load_fail_bad_cert();
     test_tls_context_load_fail_empty_cert();
     test_tls_context_load_fail_format_error_cert();
+    test_tls_context_client_auth_required_missing_ca();
+    test_tls_context_client_auth_required_loads_ca_and_sets_verify();
+    test_tls_context_client_auth_required_bad_ca_fails();
+    test_tls_context_client_auth_off_rejects_ca();
     return 0;
 }

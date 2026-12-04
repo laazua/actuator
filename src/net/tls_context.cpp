@@ -75,7 +75,21 @@ Status TlsContext::Create(const TcpServerTlsConfig& cfg, std::shared_ptr<TlsCont
     }
 #endif
 
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+    if (cfg.client_auth == TlsClientAuthMode::Required) {
+        if (cfg.ca_file.empty()) {
+            return fail("tls ca required");
+        }
+        if (SSL_CTX_load_verify_locations(ctx, cfg.ca_file.c_str(), nullptr) != 1) {
+            return fail("tls ca load failed");
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+        SSL_CTX_set_verify_depth(ctx, 4);
+    } else {
+        if (!cfg.ca_file.empty()) {
+            return fail("tls ca requires client-auth=required");
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+    }
 
     if (SSL_CTX_use_certificate_chain_file(ctx, cfg.cert_file.c_str()) != 1) {
         return fail("tls certificate load failed");

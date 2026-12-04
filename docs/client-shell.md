@@ -57,7 +57,7 @@ export ACTUATOR_AUTH_CREDENTIAL='change-me'
 - 必须先在**同一连接** `auth.login` 成功，再发 `command.exec` / `file.upload`。
 - `id` 会原样关联响应；建议每个请求唯一。
 - 正文默认上限 `1MiB`，硬上限 `16MiB`。
-- 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；明文模式仅用于受信任开发环境。
+- 不支持 HTTP、文本换行协议。支持 TLS（配置 `--tls-cert/--tls-key` 后端口为 TLS-only，TLS 1.2+）；可选 mTLS（`--tls-client-auth=required` + `--tls-ca`），验证通过后连接免 `auth.login`。明文模式仅用于受信任开发环境。
 - 未认证返回 `UNAUTHORIZED`；非法 JSON/帧返回协议错误。
 
 ---
@@ -147,6 +147,42 @@ def read_frame(sock):
 with socket.create_connection((HOST, PORT)) as raw:
     with ctx.wrap_socket(raw, server_hostname=HOST) as s:
         s.sendall(frame({"v":1,"id":"1","type":"auth.login","payload":{"username":"admin","credential":os.environ["ACTUATOR_AUTH_CREDENTIAL"]}}))
+        print(read_frame(s))
+PY
+```
+
+### mTLS 客户端（服务端启用 `--tls-client-auth=required` 时）
+
+服务端需配置 `--tls-cert --tls-key --tls-ca <ca.crt> --tls-client-auth required`。客户端需提供受信 CA 签发的证书；连接验证通过后可直接执行业务请求，无需 `auth.login`（旧密码模式仍可用）。
+
+```bash
+python3 - <<'PY'
+import socket, json, struct, ssl
+
+HOST, PORT = "127.0.0.1", 9000
+ctx = ssl.create_default_context(cafile="ca.crt")  # 信任服务端证书的 CA/证书
+ctx.load_cert_chain(certfile="client.crt", keyfile="client.key")
+ctx.check_hostname = False  # 测试环境；生产应启用主机名校验
+
+def frame(obj):
+    body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return struct.pack(">I", len(body)) + body
+
+def read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk: raise EOFError
+        buf += chunk
+    return buf
+
+def read_frame(sock):
+    n = struct.unpack(">I", read_exact(sock, 4))[0]
+    return json.loads(read_exact(sock, n).decode("utf-8"))
+
+with socket.create_connection((HOST, PORT)) as raw:
+    with ctx.wrap_socket(raw, server_hostname=HOST) as s:
+        s.sendall(frame({"v":1,"id":"1","type":"command.exec","payload":{"command":"/bin/echo","args":["hello-mtls"]}}))
         print(read_frame(s))
 PY
 ```

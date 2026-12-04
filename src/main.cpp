@@ -98,6 +98,10 @@ int main(int argc, char* argv[]) {
         srv_cfg.tls.enabled = true;
         srv_cfg.tls.cert_file = cfg.tls_cert_file;
         srv_cfg.tls.key_file = cfg.tls_key_file;
+        srv_cfg.tls.ca_file = cfg.tls_ca_file;
+        srv_cfg.tls.client_auth = (cfg.tls_client_auth == "required")
+                                      ? actuator::net::TlsClientAuthMode::Required
+                                      : actuator::net::TlsClientAuthMode::Off;
     } else {
         log_stderr(logp, actuator::log::LogLevel::Warn,
                    "event=tls_disabled result=warn reason=plaintext_mode code=TLS_NOT_CONFIGURED "

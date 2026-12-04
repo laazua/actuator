@@ -65,11 +65,21 @@ actuator::net::Callbacks ConnectionHandler::MakeCallbacks() {
         auto dec = std::make_shared<actuator::protocol::FrameDecoder>();
         dec->set_audit_logger(logger, conn.id());
         state->decoder = dec;
+        if (conn.mtls_authenticated()) {
+            state->auth.authenticated = true;
+            state->auth.auth_source = actuator::auth::AuthSource::Mtls;
+            state->auth.peer_identity = conn.mtls_peer_identity();
+        }
         conn.context() = state;
     };
 
     cbs.on_data = [gate, deps, logger](actuator::net::Connection& conn, std::span<const std::byte> data) {
         auto& state = *std::any_cast<std::shared_ptr<actuator::auth::ConnectionProtocolState>&>(conn.context());
+        if (conn.mtls_authenticated() && state.auth.auth_source != actuator::auth::AuthSource::Mtls) {
+            state.auth.authenticated = true;
+            state.auth.auth_source = actuator::auth::AuthSource::Mtls;
+            state.auth.peer_identity = conn.mtls_peer_identity();
+        }
         static thread_local actuator::protocol::ProtocolCodec codec;
         codec.set_audit_logger(logger);
         actuator::protocol::FrameEncoder encoder;

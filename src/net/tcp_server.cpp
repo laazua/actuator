@@ -266,7 +266,10 @@ Status TcpServer::start() {
             return tls_st;
         }
         tls_ctx_ = std::move(ctx);
-        log(actuator::log::LogLevel::Info, "event=tls_config result=ok mode=tls");
+        const std::string ca_mode =
+            (config_.tls.client_auth == TlsClientAuthMode::Required) ? "required" : "off";
+        log(actuator::log::LogLevel::Info,
+            "event=tls_config result=ok mode=tls client_auth=" + ca_mode);
     }
 
     const Status lst = init_listen_socket();
@@ -739,6 +742,23 @@ void TcpServer::drive_tls(Connection& conn) {
                 break;
             }
             if (hr.kind == TlsIoResult::Kind::Ok) {
+                if (config_.tls.client_auth == TlsClientAuthMode::Required && !conn.mtls_post_check_done()) {
+                    if (!tls.peer_verified()) {
+                        log(actuator::log::LogLevel::Warn,
+                            "event=tls_client_auth result=fail conn_id=" + std::to_string(conn.id()) +
+                                " fd=" + std::to_string(conn.fd()) + " code=TLS_CLIENT_AUTH_FAILED reason=peer_not_verified");
+                        mark_close(conn, "tls_client_auth_failed");
+                        break;
+                    }
+                    const std::string peer_identity = tls.peer_identity();
+                    conn.set_mtls_preauth(peer_identity);
+                    conn.set_mtls_post_check_done();
+                    log(actuator::log::LogLevel::Info,
+                        "event=tls_client_auth result=ok conn_id=" + std::to_string(conn.id()) +
+                            " fd=" + std::to_string(conn.fd()) + " peer_identity=" + peer_identity);
+                } else if (!conn.mtls_post_check_done()) {
+                    conn.set_mtls_post_check_done();
+                }
                 continue;
             }
             if (hr.kind == TlsIoResult::Kind::WantRead || hr.kind == TlsIoResult::Kind::WantWrite) {

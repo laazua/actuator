@@ -22,6 +22,8 @@ struct AppConfig {
     size_t max_connections = 1024;
     std::string tls_cert_file;
     std::string tls_key_file;
+    std::string tls_ca_file;
+    std::string tls_client_auth = "off";
     bool show_help = false;
 };
 

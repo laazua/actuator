@@ -31,6 +31,7 @@
 | O-006 | F-008 | 收敛 command.exec post-false 后 InFlight 保守残留语义 | done | Evaluator通过 |  | F-008 §12 已知风险；已重设计跨线程状态契约：mutex+原子API，worker先CompleteIfInflight(const&)再post；post-false缓存真实CommandResult并收敛，same-fp dedup hit、different-fp CONFLICT、不重执行。设计9.6/10；代码验收9.6/10；ctest 30/30，regression 30/30。见git log。 |
 | O-007 | F-009 | 降低 StderrLogger 同步写阻塞对调用线程影响 | done | Evaluator通过 |  | F-009 §11/§13 已知取舍；实现有界异步StderrLogger（双上限队列+单writer+drop newest+event=log_drop内部降级摘要+Flush/dtor drain），Logger接口与既有审计契约兼容。设计9.2/10；代码验收8.7/10后测试修复复审9.3/10通过；ctest 30/30，regression 30/30。见git log。 |
 | O-008 | F-003,F-004 | 处理 JSON 分配开销与协议 Status 重复等低优先级技术债 | todo | Planner->Generator |  | F-004 §13/F-003 §12；仅在有证据时优化 nlohmann/json 热点或替换策略；Status 重复仅在三处以上/维护收益明确时抽 common；避免大重构。 |
+| O-009 | O-005,F-005 | mTLS 客户端证书认证（最小可用）：CA验证、`tls-client-auth=required`免`auth.login`、兼容旧模式 | done | Evaluator通过 |  |  | 设计9.2/10通过；代码验收8.8/10后补强缺证书/不受信证书集成断言，复审9.2/10通过。最小可用mTLS：CA验证、off|required(默认off)、required握手验证通过免auth.login、旧密码兼容；日志脱敏无证书原文/凭据。ctest 34/34，regression 34/34。见git log。 |
 
 ## 状态说明
 - `todo`: 已登记未开始

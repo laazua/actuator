@@ -30,7 +30,7 @@ cmake --build target/build --target regression
 
 `actuator` 启动 TCP 服务：长度前缀协议 + JSON 命令/通信格式，客户端交互需安全认证；日志输出到 **stderr**，不包含凭据、payload 或其他敏感信息。**无参数运行 `./target/build/bin/actuator` 会因缺少必需配置而 fail-fast（输出非敏感错误，退出码非 0，不启动监听）。**
 
-配置 `--tls-cert` + `--tls-key` 后监听端口为 **TLS-only**（TLS 1.2+，禁用弱协议/压缩/重协商）；未配置时保持明文模式并输出 `event=tls_disabled ... code=TLS_NOT_CONFIGURED` 风险日志。TLS 模式下 `max_write_queue_bytes` 仍是硬上限，计入密文发送队列/wbio/pending plaintext 预算，记录膨胀可能需要运维调大。
+配置 `--tls-cert` + `--tls-key` 后监听端口为 **TLS-only**（TLS 1.2+，禁用弱协议/压缩/重协商）；未配置时保持明文模式并输出 `event=tls_disabled ... code=TLS_NOT_CONFIGURED` 风险日志。配置 `--tls-client-auth=required` + `--tls-ca` 可启用 mTLS：客户端证书验证通过后该连接免 `auth.login`，旧 username+password 模式仍保留兼容。TLS 模式下 `max_write_queue_bytes` 仍是硬上限，计入密文发送队列/wbio/pending plaintext 预算，记录膨胀可能需要运维调大。
 
 ```bash
 # 凭据推荐用环境变量，避免命令行参数泄露（CLI 参数对 ps/历史可见）
@@ -66,6 +66,8 @@ mkdir -p ./target/upload_root   # upload-root 必须是已存在目录
 | `--max-connections <n>` | `ACTUATOR_MAX_CONNECTIONS` | `1024` | 最大连接数，>0 |
 | `--tls-cert <path>` | `ACTUATOR_TLS_CERT` | 未配置（明文） | 服务端 TLS 证书 PEM；与 `--tls-key` 成对配置后监听端口为 TLS-only |
 | `--tls-key <path>` | `ACTUATOR_TLS_KEY` | 未配置（明文） | 服务端 TLS 私钥 PEM；与 `--tls-cert` 成对配置；错误不回显路径/内容 |
+| `--tls-ca <path>` | `ACTUATOR_TLS_CA_CERT` | 未配置 | 验证客户端证书的 CA PEM；仅在 `--tls-client-auth=required` 时允许配置 |
+| `--tls-client-auth <mode>` | `ACTUATOR_TLS_CLIENT_AUTH` | `off` | 客户端证书认证：`off|required`；`required` 时必须配置 `--tls-cert/--tls-key/--tls-ca`，验证通过的连接免 `auth.login` |
 | `--help` / `-h` | — | — | 打印用法并成功退出，不启动服务 |
 
 ### CLI 与环境变量（`ACTUATOR_*`）规则

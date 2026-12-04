@@ -9,10 +9,17 @@
 
 namespace actuator::net {
 
+enum class TlsClientAuthMode : uint8_t {
+    Off = 0,
+    Required = 1,
+};
+
 struct TcpServerTlsConfig {
     bool enabled = false;
     std::string cert_file;  // used for startup load only; never log value
     std::string key_file;   // used for startup load only; never log value
+    std::string ca_file;    // used for startup load only; never log value
+    TlsClientAuthMode client_auth = TlsClientAuthMode::Off;
 };
 
 struct TcpServerConfig {

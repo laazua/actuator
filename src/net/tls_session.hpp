@@ -67,6 +67,10 @@ public:
     [[nodiscard]] bool wants_read() const noexcept;
     [[nodiscard]] bool wants_write() const noexcept;
 
+    // Post-handshake mTLS helpers. Returns false/ "<unavailable>" when not established or no peer cert.
+    [[nodiscard]] bool peer_verified() const noexcept;
+    [[nodiscard]] std::string peer_identity() const;
+
 private:
     void update_wants(TlsIoResult::Kind kind) noexcept;
     [[nodiscard]] TlsIoResult map_ssl_result(int ret, int op_bytes, const char* stage);

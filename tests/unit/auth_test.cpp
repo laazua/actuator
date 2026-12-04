@@ -690,6 +690,69 @@ void test_auth_login_registered_in_protocol_codec() {
     assert(codec.is_known_type("auth.login"));
 }
 
+void test_gate_mtls_preauth_allows_business_request() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+    auto req = MakeRequest("r1", "command.exec", nlohmann::json::object());
+    auto res = gate.Process(state, req, 1);
+    assert(!res.handled);
+    assert(state.authenticated);
+    assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+}
+
+void test_gate_mtls_preauth_auth_login_success_keeps_source() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.auth_failures = 3;  // should remain unchanged
+    state.peer_identity = "client-1";
+    auto req = OkLogin("r1");
+    auto res = gate.Process(state, req, 1);
+    assert(res.handled);
+    assert(res.response.code == ProtocolErrorCode::Ok);
+    assert(state.authenticated);
+    assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+    assert(state.auth_failures == 3);
+    assert(state.peer_identity == "client-1");
+}
+
+void test_gate_mtls_preauth_auth_login_wrong_cred_no_downgrade_no_lockout() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+    for (int i = 0; i < 10; ++i) {
+        auto res = gate.Process(state, WrongLogin("w" + std::to_string(i)), 1);
+        assert(res.handled);
+        assert(res.response.code == ProtocolErrorCode::Unauthorized);
+        assert(!res.close_after_send);
+        assert(state.authenticated);
+        assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+        assert(state.auth_failures == 0);
+    }
+}
+
+void test_gate_mtls_preauth_auth_login_format_error_no_downgrade_no_count() {
+    AuthGate gate = MakeGate();
+    ConnectionAuthState state;
+    state.authenticated = true;
+    state.auth_source = actuator::auth::AuthSource::Mtls;
+    state.peer_identity = "client-1";
+    auto req = MakeRequest("r1", "auth.login", nlohmann::json{{"username", "admin"}}); // missing credential
+    auto res = gate.Process(state, req, 1);
+    assert(res.handled);
+    assert(res.response.code == ProtocolErrorCode::InvalidRequest);
+    assert(!res.close_after_send);
+    assert(state.authenticated);
+    assert(state.auth_source == actuator::auth::AuthSource::Mtls);
+    assert(state.auth_failures == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -734,5 +797,9 @@ int main() {
     test_gate_lockout_log_fields();
     test_gate_lockout_logger_nullptr();
     test_auth_login_registered_in_protocol_codec();
+    test_gate_mtls_preauth_allows_business_request();
+    test_gate_mtls_preauth_auth_login_success_keeps_source();
+    test_gate_mtls_preauth_auth_login_wrong_cred_no_downgrade_no_lockout();
+    test_gate_mtls_preauth_auth_login_format_error_no_downgrade_no_count();
     return 0;
 }

@@ -457,6 +457,63 @@ void test_tls_session_wbio_drained_to_queue() {
     assert(std::memcmp(plain, msg, (size_t)r) == 0);
 }
 
+RawMemSsl make_client_with_cert(const std::filesystem::path& ca_cert,
+                                const std::filesystem::path& client_cert,
+                                const std::filesystem::path& client_key) {
+    RawMemSsl c;
+    c.ctx = SSL_CTX_new(TLS_client_method());
+    assert(c.ctx != nullptr);
+    SSL_CTX_set_min_proto_version(c.ctx, TLS1_2_VERSION);
+    SSL_CTX_set_verify(c.ctx, SSL_VERIFY_NONE, nullptr);
+    if (!ca_cert.empty()) {
+        assert(SSL_CTX_load_verify_locations(c.ctx, ca_cert.string().c_str(), nullptr) == 1);
+    }
+    assert(SSL_CTX_use_certificate_file(c.ctx, client_cert.string().c_str(), SSL_FILETYPE_PEM) == 1);
+    assert(SSL_CTX_use_PrivateKey_file(c.ctx, client_key.string().c_str(), SSL_FILETYPE_PEM) == 1);
+    c.ssl = SSL_new(c.ctx);
+    assert(c.ssl != nullptr);
+    c.rbio = BIO_new(BIO_s_mem());
+    c.wbio = BIO_new(BIO_s_mem());
+    assert(c.rbio && c.wbio);
+    SSL_set_bio(c.ssl, c.rbio, c.wbio);
+    SSL_set_connect_state(c.ssl);
+    return c;
+}
+
+std::shared_ptr<actuator::net::TlsContext> make_server_ctx_required_client_auth() {
+    actuator::net::TcpServerTlsConfig cfg;
+    cfg.enabled = true;
+    cfg.cert_file = fixture("server.crt").string();
+    cfg.key_file = fixture("server.key").string();
+    cfg.ca_file = fixture("ca.crt").string();
+    cfg.client_auth = actuator::net::TlsClientAuthMode::Required;
+    std::shared_ptr<actuator::net::TlsContext> ctx;
+    auto st = actuator::net::TlsContext::Create(cfg, ctx);
+    assert(st.ok());
+    return ctx;
+}
+
+void test_tls_session_peer_identity_verified_client() {
+    auto ctx = make_server_ctx_required_client_auth();
+    auto server = make_server_session(ctx);
+    auto client = make_client_with_cert({}, fixture("client.crt"), fixture("client.key"));
+    assert(do_handshake(client, *server));
+    assert(server->state() == actuator::net::TlsState::Established);
+    assert(server->peer_verified());
+    const std::string id = server->peer_identity();
+    assert(id == "client-1");
+}
+
+void test_tls_session_peer_identity_unavailable_when_no_cert() {
+    auto ctx = make_server_ctx();
+    auto server = make_server_session(ctx);
+    auto client = make_client(fixture("server.crt"));
+    assert(do_handshake(client, *server));
+    assert(server->state() == actuator::net::TlsState::Established);
+    assert(!server->peer_verified());
+    assert(server->peer_identity() == "<unavailable>");
+}
+
 }  // namespace
 
 int main() {
@@ -466,5 +523,7 @@ int main() {
     test_tls_session_ssl_read_want_write_retry();
     test_tls_handshake_want_write_completes();
     test_tls_session_wbio_drained_to_queue();
+    test_tls_session_peer_identity_verified_client();
+    test_tls_session_peer_identity_unavailable_when_no_cert();
     return 0;
 }

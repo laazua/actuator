@@ -46,6 +46,8 @@ public:
     void close(std::string_view reason);
     [[nodiscard]] std::any& context() noexcept;
     [[nodiscard]] const std::any& context() const noexcept;
+    [[nodiscard]] bool mtls_authenticated() const noexcept;
+    [[nodiscard]] const std::string& mtls_peer_identity() const noexcept;
 
 private:
     friend class TcpServer;
@@ -72,6 +74,9 @@ private:
     void clear_tls_pending_plaintext() noexcept;
     [[nodiscard]] Status tls_drain_wbio_to_write_queue();
     [[nodiscard]] Status tls_enqueue_plaintext(std::span<const std::byte> data);
+    void set_mtls_preauth(std::string peer_identity);
+    [[nodiscard]] bool mtls_post_check_done() const noexcept;
+    void set_mtls_post_check_done() noexcept;
 
     Id id_ = 0;
     UniqueFd fd_;
@@ -89,6 +94,10 @@ private:
     size_t tls_pending_plain_bytes_ = 0;
     bool tls_last_want_read_ = false;
     bool tls_last_want_write_ = false;
+
+    bool mtls_authenticated_ = false;
+    std::string mtls_peer_identity_;
+    bool mtls_post_check_done_ = false;
 
     bool closing_ = false;
     bool close_notified_ = false;

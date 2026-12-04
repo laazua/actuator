@@ -2,9 +2,13 @@
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
+#include <string_view>
 #include <utility>
 
 namespace actuator::net {
@@ -299,6 +303,150 @@ bool TlsSession::wants_read() const noexcept {
 
 bool TlsSession::wants_write() const noexcept {
     return wants_write_;
+}
+
+namespace {
+
+constexpr size_t kMaxPeerIdentityBytes = 128;
+
+bool is_identity_char_safe(unsigned char c) {
+    if (c <= 0x20u || c == 0x7Fu) return false;  // exclude control and whitespace
+    if (c == '"' || c == '\\' || c == '=') return false;  // keep log-safe
+    return c <= 0x7Eu;
+}
+
+std::string sanitize_peer_identity(std::string_view raw) {
+    if (raw.empty() || raw.size() > kMaxPeerIdentityBytes) {
+        return "<unavailable>";
+    }
+    // Reject leading/trailing ASCII whitespace by trimming then rechecking emptiness.
+    size_t b = 0;
+    while (b < raw.size() && std::isspace(static_cast<unsigned char>(raw[b])) != 0) ++b;
+    size_t e = raw.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1])) != 0) --e;
+    if (b >= e) return "<unavailable>";
+    std::string_view t = raw.substr(b, e - b);
+    if (t.empty() || t.size() > kMaxPeerIdentityBytes) {
+        return "<unavailable>";
+    }
+    for (unsigned char c : t) {
+        if (!is_identity_char_safe(c)) {
+            return "<unavailable>";
+        }
+    }
+    return std::string(t);
+}
+
+std::string extract_cn(X509* cert) {
+    if (cert == nullptr) return {};
+    X509_NAME* subject = X509_get_subject_name(cert);
+    if (subject == nullptr) return {};
+    const int idx = X509_NAME_get_index_by_NID(subject, NID_commonName, -1);
+    if (idx < 0) return {};
+    X509_NAME_ENTRY* entry = X509_NAME_get_entry(subject, idx);
+    if (entry == nullptr) return {};
+    ASN1_STRING* data = X509_NAME_ENTRY_get_data(entry);
+    if (data == nullptr) return {};
+    unsigned char* utf8 = nullptr;
+    const int len = ASN1_STRING_to_UTF8(&utf8, data);
+    if (len < 0 || utf8 == nullptr) {
+        if (utf8 != nullptr) OPENSSL_free(utf8);
+        return {};
+    }
+    std::string out(reinterpret_cast<const char*>(utf8), static_cast<size_t>(len));
+    OPENSSL_free(utf8);
+    return out;
+}
+
+std::string extract_san(X509* cert) {
+    if (cert == nullptr) return {};
+    auto* names = static_cast<GENERAL_NAMES*>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
+    if (names == nullptr) return {};
+
+    std::string dns;
+    std::string uri;
+    std::string email;
+    const int count = sk_GENERAL_NAME_num(names);
+    for (int i = 0; i < count; ++i) {
+        GENERAL_NAME* gn = sk_GENERAL_NAME_value(names, i);
+        if (gn == nullptr) continue;
+        if (gn->type == GEN_DNS) {
+            unsigned char* utf8 = nullptr;
+            const int len = ASN1_STRING_to_UTF8(&utf8, gn->d.dNSName);
+            if (len >= 0 && utf8 != nullptr) {
+                if (dns.empty()) dns.assign(reinterpret_cast<const char*>(utf8), static_cast<size_t>(len));
+                OPENSSL_free(utf8);
+            } else if (utf8 != nullptr) {
+                OPENSSL_free(utf8);
+            }
+        } else if (gn->type == GEN_URI) {
+            unsigned char* utf8 = nullptr;
+            const int len = ASN1_STRING_to_UTF8(&utf8, gn->d.uniformResourceIdentifier);
+            if (len >= 0 && utf8 != nullptr) {
+                if (uri.empty()) uri.assign(reinterpret_cast<const char*>(utf8), static_cast<size_t>(len));
+                OPENSSL_free(utf8);
+            } else if (utf8 != nullptr) {
+                OPENSSL_free(utf8);
+            }
+        } else if (gn->type == GEN_EMAIL) {
+            unsigned char* utf8 = nullptr;
+            const int len = ASN1_STRING_to_UTF8(&utf8, gn->d.rfc822Name);
+            if (len >= 0 && utf8 != nullptr) {
+                if (email.empty()) email.assign(reinterpret_cast<const char*>(utf8), static_cast<size_t>(len));
+                OPENSSL_free(utf8);
+            } else if (utf8 != nullptr) {
+                OPENSSL_free(utf8);
+            }
+        }
+    }
+    GENERAL_NAMES_free(names);
+    if (!dns.empty()) return dns;
+    if (!uri.empty()) return uri;
+    return email;
+}
+
+X509* get_peer_cert(SSL* ssl) {
+    if (ssl == nullptr) return nullptr;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    return SSL_get1_peer_certificate(ssl);
+#else
+    return SSL_get_peer_certificate(ssl);
+#endif
+}
+
+}  // namespace
+
+bool TlsSession::peer_verified() const noexcept {
+    if (ssl_ == nullptr || state_ != TlsState::Established) {
+        return false;
+    }
+    X509* cert = get_peer_cert(ssl_);
+    if (cert == nullptr) {
+        clear_ssl_errors();
+        return false;
+    }
+    const long vr = SSL_get_verify_result(ssl_);
+    X509_free(cert);
+    clear_ssl_errors();
+    return vr == X509_V_OK;
+}
+
+std::string TlsSession::peer_identity() const {
+    if (ssl_ == nullptr || state_ != TlsState::Established) {
+        return "<unavailable>";
+    }
+    X509* cert = get_peer_cert(ssl_);
+    if (cert == nullptr) {
+        clear_ssl_errors();
+        return "<unavailable>";
+    }
+    std::string raw = extract_cn(cert);
+    if (raw.empty()) {
+        raw = extract_san(cert);
+    }
+    X509_free(cert);
+    clear_ssl_errors();
+    return sanitize_peer_identity(raw);
 }
 
 }  // namespace actuator::net

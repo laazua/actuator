@@ -331,4 +331,25 @@ Status Connection::tls_enqueue_plaintext(std::span<const std::byte> data) {
     return Status::Ok();
 }
 
+bool Connection::mtls_authenticated() const noexcept {
+    return mtls_authenticated_;
+}
+
+const std::string& Connection::mtls_peer_identity() const noexcept {
+    return mtls_peer_identity_;
+}
+
+void Connection::set_mtls_preauth(std::string peer_identity) {
+    mtls_authenticated_ = true;
+    mtls_peer_identity_ = std::move(peer_identity);
+}
+
+bool Connection::mtls_post_check_done() const noexcept {
+    return mtls_post_check_done_;
+}
+
+void Connection::set_mtls_post_check_done() noexcept {
+    mtls_post_check_done_ = true;
+}
+
 }  // namespace actuator::net

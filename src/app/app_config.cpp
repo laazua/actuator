@@ -72,8 +72,11 @@ std::string UsageText(const char* prog) {
        << "  --max-connections <n>        Max connections, optional (env ACTUATOR_MAX_CONNECTIONS)\n"
        << "  --tls-cert <path>            TLS server certificate PEM (env ACTUATOR_TLS_CERT; must pair with --tls-key)\n"
        << "  --tls-key <path>             TLS server private key PEM (env ACTUATOR_TLS_KEY; must pair with --tls-cert)\n"
+       << "  --tls-ca <path>              Client CA PEM for mTLS (env ACTUATOR_TLS_CA_CERT; required when --tls-client-auth=required)\n"
+       << "  --tls-client-auth <mode>     Client cert auth: off|required (env ACTUATOR_TLS_CLIENT_AUTH, default off)\n"
        << "  --help                       Show this help\n"
-       << "When --tls-cert and --tls-key are configured, the listening port is TLS-only.\n";
+       << "When --tls-cert and --tls-key are configured, the listening port is TLS-only.\n"
+       << "When --tls-client-auth=required, clients must present a certificate signed by --tls-ca.\n";
     return os.str();
 }
 
@@ -127,7 +130,7 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
 
         if (key == "listen-host" || key == "port" || key == "auth-user" || key == "auth-credential" ||
             key == "upload-root" || key == "command-timeout-ms" || key == "max-connections" ||
-            key == "tls-cert" || key == "tls-key") {
+            key == "tls-cert" || key == "tls-key" || key == "tls-ca" || key == "tls-client-auth") {
             kv[key] = value;
         } else if (key == "command-allow") {
             has_cmd_allow_cli = true;
@@ -183,6 +186,13 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
     if (auto v = get_scalar("tls-key", "ACTUATOR_TLS_KEY")) {
         cfg.tls_key_file = *v;
     }
+    if (auto v = get_scalar("tls-ca", "ACTUATOR_TLS_CA_CERT")) {
+        cfg.tls_ca_file = *v;
+    }
+    if (auto v = get_scalar("tls-client-auth", "ACTUATOR_TLS_CLIENT_AUTH")) {
+        cfg.tls_client_auth = *v;
+    }
+
     const bool has_tls_cert = !cfg.tls_cert_file.empty();
     const bool has_tls_key = !cfg.tls_key_file.empty();
     if (has_tls_cert != has_tls_key) {
@@ -190,6 +200,29 @@ ParseResult ParseArgs(int argc, char* const argv[], const std::function<const ch
             return fail("tls_cert", "tls-cert and tls-key must be both set or both empty");
         }
         return fail("tls_key", "tls-cert and tls-key must be both set or both empty");
+    }
+    const bool has_tls = has_tls_cert && has_tls_key;
+    const bool has_tls_ca = !cfg.tls_ca_file.empty();
+
+    if (cfg.tls_client_auth != "off" && cfg.tls_client_auth != "required") {
+        return fail("tls_client_auth", "tls-client-auth must be one of: off|required");
+    }
+    const bool tls_client_auth_required = (cfg.tls_client_auth == "required");
+
+    if (!has_tls) {
+        if (tls_client_auth_required) {
+            return fail("tls_client_auth", "tls-client-auth=required requires tls-cert and tls-key");
+        }
+        if (has_tls_ca) {
+            return fail("tls_ca", "tls-ca requires tls-cert and tls-key");
+        }
+    } else {
+        if (tls_client_auth_required && !has_tls_ca) {
+            return fail("tls_ca", "tls-client-auth=required requires tls-ca");
+        }
+        if (!tls_client_auth_required && has_tls_ca) {
+            return fail("tls_ca", "tls-ca requires tls-client-auth=required");
+        }
     }
 
     // command-allow: CLI wins over env if any CLI --command-allow present
